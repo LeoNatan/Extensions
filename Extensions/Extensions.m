@@ -331,6 +331,7 @@ static void __start(void)
 		}
 	}
 
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Safari"])
 	{
 		Class cls = NSClassFromString(@"NSToolbarPlatterView");
 		if(cls != nil &&
