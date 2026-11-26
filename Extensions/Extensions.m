@@ -383,6 +383,30 @@ static void __start(void)
 		}
 	}
 
+	// Long-pressing the input source shortcut (e.g. Option-Space) shows the switcher HUD. Releasing the modifier
+	// commits the HUD's selection and hides the HUD, but switching the input source then posts a flags-changed event
+	// with keyCode 0 and no window. With the HUD hidden, the app delegate treats it as the end of a quick press
+	// (-fakeCommandSpace) and switches back to the most recent other source, undoing the selection. A real modifier
+	// release always has the modifier's key code, so drop these events.
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.TextInputSwitcher"])
+	{
+		Class cls = NSClassFromString(@"IMSwitcherApplicationDelegate");
+		SEL sel = @selector(flagsChanged:);
+		Method m = class_getInstanceMethod(cls, sel);
+		if(m != NULL)
+		{
+			void (*orig)(id, SEL, NSEvent*) = (void*)method_getImplementation(m);
+			method_setImplementation(m, imp_implementationWithBlock(^(id _self, NSEvent* event) {
+				if(event.type == NSEventTypeFlagsChanged && event.keyCode == 0)
+				{
+					return;
+				}
+
+				orig(_self, sel, event);
+			}));
+		}
+	}
+
 	if([NSProcessInfo.processInfo.processName hasPrefix:@"Adobe Photoshop"])
 	{
 		Class cls = NSMenuItem.class;
