@@ -415,6 +415,10 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 	{
 		status = [NSString stringWithFormat:@"Recording is off; showing overrides only (%lu)", (unsigned long)overrideCount];
 	}
+	if(LNFeatureFlags.areOverridesSuspended)
+	{
+		status = [status stringByAppendingString:@" — overrides are suspended for this launch (Option-Shift held at launch)"];
+	}
 	if(shownCount != _allRows.count)
 	{
 		status = [status stringByAppendingFormat:@" — %lu shown", (unsigned long)shownCount];
@@ -628,6 +632,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 
 static NSDictionary<NSString*, NSDictionary<NSString*, NSNumber*>*>* _overrides;
 static LNFeatureFlagsWindowController* _windowController;
+static BOOL _overridesSuspended;
 
 + (void)load
 {
@@ -665,7 +670,21 @@ static LNFeatureFlagsWindowController* _windowController;
 		}];
 	}
 	_overrides = [overrides copy];
-	LNFeatureFlagsPublishOverrides(_overrides);
+
+	// Holding Option-Shift while the app launches suspends the overrides for this launch, so an override that breaks
+	// the app can be fixed from the window. They stay saved and editable; they just aren't applied until relaunch.
+	CGEventFlags flags = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+	CGEventFlags suspendFlags = kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
+	_overridesSuspended = (flags & suspendFlags) == suspendFlags;
+	if(!_overridesSuspended)
+	{
+		LNFeatureFlagsPublishOverrides(_overrides);
+	}
+}
+
++ (BOOL)areOverridesSuspended
+{
+	return _overridesSuspended;
 }
 
 + (BOOL)isRecordingEnabled
@@ -705,7 +724,10 @@ static LNFeatureFlagsWindowController* _windowController;
 	overrides[domain] = features.count > 0 ? [features copy] : nil;
 	_overrides = [overrides copy];
 
-	LNFeatureFlagsPublishOverrides(_overrides);
+	if(!_overridesSuspended)
+	{
+		LNFeatureFlagsPublishOverrides(_overrides);
+	}
 
 	// Remove the key entirely once nothing is overridden.
 	CFPreferencesSetAppValue((__bridge CFStringRef)LNFeatureFlagsOverridesKey, _overrides.count > 0 ? (__bridge CFPropertyListRef)_overrides : NULL, kCFPreferencesCurrentApplication);

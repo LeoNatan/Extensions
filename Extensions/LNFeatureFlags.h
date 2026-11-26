@@ -43,6 +43,9 @@ bool LNFeatureFlagsApplyOverride(const char* domain, const char* feature, bool* 
 + (nullable NSNumber*)overrideForDomain:(NSString*)domain feature:(NSString*)feature;
 // nil removes the override (and the defaults key, once nothing is overridden).
 + (void)setOverride:(nullable NSNumber*)enabled forDomain:(NSString*)domain feature:(NSString*)feature;
+// YES if Option-Shift was held while the app launched: overrides stay saved and editable, but every flag returns
+// its system value until the app relaunches.
+@property (class, nonatomic, readonly, getter=areOverridesSuspended) BOOL overridesSuspended;
 // YES once new pairs are being dropped because the table is full.
 @property (class, nonatomic, readonly, getter=isFull) BOOL full;
 
