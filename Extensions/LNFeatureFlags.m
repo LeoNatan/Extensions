@@ -29,6 +29,9 @@ static LNFeatureFlagsEntry _table[LNFeatureFlagsTableSize];
 static uint32_t _usedCount;
 static bool _full;
 static os_unfair_lock _lock = OS_UNFAIR_LOCK_INIT;
+static volatile bool _recordingEnabled;
+
+static NSString* const LNFeatureFlagsRecordingEnabledKey = @"LNFeatureFlagsRecordingEnabled";
 
 static uint64_t LNFeatureFlagsHash(const char* domain, const char* feature)
 {
@@ -49,7 +52,7 @@ static uint64_t LNFeatureFlagsHash(const char* domain, const char* feature)
 
 void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 {
-	if(domain == NULL || feature == NULL || !os_unfair_lock_trylock(&_lock))
+	if(!_recordingEnabled || domain == NULL || feature == NULL || !os_unfair_lock_trylock(&_lock))
 	{
 		return;
 	}
@@ -334,6 +337,31 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 #pragma mark -
 
 @implementation LNFeatureFlags
+
++ (void)load
+{
+	// Only apps have a Debug menu to turn recording on, so don't load a defaults domain in every other process.
+	if(![NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"])
+	{
+		return;
+	}
+
+	id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)LNFeatureFlagsRecordingEnabledKey, kCFPreferencesCurrentApplication));
+	_recordingEnabled = [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+}
+
++ (BOOL)isRecordingEnabled
+{
+	return _recordingEnabled;
+}
+
++ (void)setRecordingEnabled:(BOOL)recordingEnabled
+{
+	_recordingEnabled = recordingEnabled;
+
+	CFPreferencesSetAppValue((__bridge CFStringRef)LNFeatureFlagsRecordingEnabledKey, recordingEnabled ? kCFBooleanTrue : NULL, kCFPreferencesCurrentApplication);
+	CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+}
 
 + (NSArray<LNFeatureFlagRecord*>*)records
 {

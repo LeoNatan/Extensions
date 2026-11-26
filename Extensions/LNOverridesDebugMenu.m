@@ -14,8 +14,14 @@
 // lazily, by -[NSDebugMenu debugMenu]: for each class name in +[NSDebugMenu appKitDebugMenuItemProviders],
 // followed by the classes added with +[NSDebugMenu registerMenuItemProvider:], it creates an
 // instance of the class, adds its -menuItem to the menu, and keeps the instance alive. Registered providers
-// go after AppKit's, so prepend ours to AppKit's list to show "Léo's Overrides" at the top.
+// go after AppKit's, so prepend ours to AppKit's list to show "Léo's Overrides" and "Feature Flags" at the top.
 @interface LNOverridesDebugMenuProvider : NSObject <NSMenuItemValidation>
+
+- (NSMenuItem*)menuItem;
+
+@end
+
+@interface LNFeatureFlagsDebugMenuProvider : NSObject <NSMenuItemValidation>
 
 - (NSMenuItem*)menuItem;
 
@@ -35,7 +41,7 @@
 
 	NSArray* (*orig)(id, SEL) = (void*)method_getImplementation(m);
 	method_setImplementation(m, imp_implementationWithBlock(^NSArray*(id _self) {
-		return [@[NSStringFromClass(LNOverridesDebugMenuProvider.class)] arrayByAddingObjectsFromArray:orig(_self, sel)];
+		return [@[NSStringFromClass(LNOverridesDebugMenuProvider.class), NSStringFromClass(LNFeatureFlagsDebugMenuProvider.class)] arrayByAddingObjectsFromArray:orig(_self, sel)];
 	}));
 }
 
@@ -50,11 +56,6 @@
 		[menu addItem:item];
 	}
 
-	[menu addItem:NSMenuItem.separatorItem];
-	NSMenuItem* featureFlagsItem = [[NSMenuItem alloc] initWithTitle:@"Requested Feature Flags…" action:@selector(_showFeatureFlags:) keyEquivalent:@""];
-	featureFlagsItem.target = self;
-	[menu addItem:featureFlagsItem];
-
 	NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:menu.title action:NULL keyEquivalent:@""];
 	item.submenu = menu;
 
@@ -67,6 +68,44 @@
 	override.enabled = !override.isEnabled;
 }
 
+- (BOOL)validateMenuItem:(NSMenuItem*)menuItem
+{
+	LNOverride* override = menuItem.representedObject;
+	NSString* forcedEnabledReason = override.forcedEnabledReason;
+	menuItem.state = override.isEnabled || forcedEnabledReason != nil ? NSControlStateValueOn : NSControlStateValueOff;
+	menuItem.toolTip = forcedEnabledReason;
+
+	return LNOverrides.canChangeOverrides && forcedEnabledReason == nil;
+}
+
+@end
+
+// Recording is off by default and set per app, since hashing every feature flag query slows down launch.
+@implementation LNFeatureFlagsDebugMenuProvider
+
+- (NSMenuItem*)menuItem
+{
+	NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Feature Flags"];
+
+	NSMenuItem* recordItem = [[NSMenuItem alloc] initWithTitle:@"Record Feature Flag Requests" action:@selector(_toggleRecording:) keyEquivalent:@""];
+	recordItem.target = self;
+	[menu addItem:recordItem];
+
+	NSMenuItem* showItem = [[NSMenuItem alloc] initWithTitle:@"Show Requested Feature Flags…" action:@selector(_showFeatureFlags:) keyEquivalent:@""];
+	showItem.target = self;
+	[menu addItem:showItem];
+
+	NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:menu.title action:NULL keyEquivalent:@""];
+	item.submenu = menu;
+
+	return item;
+}
+
+- (void)_toggleRecording:(NSMenuItem*)sender
+{
+	LNFeatureFlags.recordingEnabled = !LNFeatureFlags.isRecordingEnabled;
+}
+
 - (void)_showFeatureFlags:(NSMenuItem*)sender
 {
 	[LNFeatureFlags showWindow];
@@ -74,17 +113,13 @@
 
 - (BOOL)validateMenuItem:(NSMenuItem*)menuItem
 {
-	if(menuItem.action == @selector(_showFeatureFlags:))
+	if(menuItem.action == @selector(_toggleRecording:))
 	{
+		menuItem.state = LNFeatureFlags.isRecordingEnabled ? NSControlStateValueOn : NSControlStateValueOff;
 		return YES;
 	}
 
-	LNOverride* override = menuItem.representedObject;
-	NSString* forcedEnabledReason = override.forcedEnabledReason;
-	menuItem.state = override.isEnabled || forcedEnabledReason != nil ? NSControlStateValueOn : NSControlStateValueOff;
-	menuItem.toolTip = forcedEnabledReason;
-
-	return LNOverrides.canChangeOverrides && forcedEnabledReason == nil;
+	return LNFeatureFlags.isRecordingEnabled;
 }
 
 @end
