@@ -81,6 +81,7 @@
 @end
 
 // Recording is off by default and set per app, since hashing every feature flag query slows down launch.
+// Overrides are per app too, and apply whether recording is on or not.
 @implementation LNFeatureFlagsDebugMenuProvider
 
 - (NSMenuItem*)menuItem
@@ -119,7 +120,8 @@
 		return YES;
 	}
 
-	return LNFeatureFlags.isRecordingEnabled;
+	// With recording off, the window still shows and edits the overrides.
+	return YES;
 }
 
 @end

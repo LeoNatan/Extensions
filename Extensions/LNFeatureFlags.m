@@ -9,6 +9,7 @@
 #include <os/lock.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 
 #pragma mark Recording
 
@@ -101,6 +102,84 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 	os_unfair_lock_unlock(&_lock);
 }
 
+#pragma mark Overrides
+
+// Overrides are read on every query, from any thread, so the interposer reads an immutable C snapshot through an atomic
+// pointer, with no lock and no Objective-C. Changing an override publishes a new snapshot. The old one is never freed,
+// since another thread may still be reading it; overrides change only when edited in the window, so this stays small.
+typedef struct {
+	char* domain;
+	char* feature;
+	bool enabled;
+} LNFeatureFlagsOverride;
+
+typedef struct {
+	uint32_t count;
+	LNFeatureFlagsOverride overrides[];
+} LNFeatureFlagsOverrideSnapshot;
+
+static _Atomic(LNFeatureFlagsOverrideSnapshot*) _overrideSnapshot;
+
+static NSString* const LNFeatureFlagsOverridesKey = @"LNFeatureFlagsOverrides";
+
+bool LNFeatureFlagsApplyOverride(const char* domain, const char* feature, bool* enabled)
+{
+	LNFeatureFlagsOverrideSnapshot* snapshot = atomic_load_explicit(&_overrideSnapshot, memory_order_acquire);
+	if(snapshot == NULL || domain == NULL || feature == NULL)
+	{
+		return false;
+	}
+
+	for(uint32_t idx = 0; idx < snapshot->count; idx++)
+	{
+		LNFeatureFlagsOverride* override = &snapshot->overrides[idx];
+		if(strcmp(override->feature, feature) == 0 && strcmp(override->domain, domain) == 0)
+		{
+			*enabled = override->enabled;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// overrides: domain → feature → BOOL
+static void LNFeatureFlagsPublishOverrides(NSDictionary<NSString*, NSDictionary<NSString*, NSNumber*>*>* overrides)
+{
+	uint32_t count = 0;
+	for(NSDictionary* features in overrides.allValues)
+	{
+		count += (uint32_t)features.count;
+	}
+
+	LNFeatureFlagsOverrideSnapshot* snapshot = NULL;
+	if(count > 0)
+	{
+		snapshot = calloc(1, sizeof(LNFeatureFlagsOverrideSnapshot) + count * sizeof(LNFeatureFlagsOverride));
+		if(snapshot == NULL)
+		{
+			return;
+		}
+
+		[overrides enumerateKeysAndObjectsUsingBlock:^(NSString* domain, NSDictionary<NSString*, NSNumber*>* features, BOOL* stop) {
+			[features enumerateKeysAndObjectsUsingBlock:^(NSString* feature, NSNumber* enabled, BOOL* stop) {
+				char* domainCopy = strdup(domain.UTF8String);
+				char* featureCopy = strdup(feature.UTF8String);
+				if(domainCopy == NULL || featureCopy == NULL)
+				{
+					free(domainCopy);
+					free(featureCopy);
+					return;
+				}
+
+				snapshot->overrides[snapshot->count++] = (LNFeatureFlagsOverride){ domainCopy, featureCopy, enabled.boolValue };
+			}];
+		}];
+	}
+
+	atomic_store_explicit(&_overrideSnapshot, snapshot, memory_order_release);
+}
+
 @implementation LNFeatureFlagRecord
 
 - (instancetype)initWithDomain:(NSString*)domain feature:(NSString*)feature enabled:(BOOL)enabled count:(NSUInteger)count
@@ -121,14 +200,38 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 
 #pragma mark Window
 
+typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
+	LNFeatureFlagsOverrideChoiceDefault = 0,
+	LNFeatureFlagsOverrideChoiceEnabled = 1,
+	LNFeatureFlagsOverrideChoiceDisabled = 2,
+};
+
+// A table row: a recorded flag, an overridden flag, or both.
+@interface LNFeatureFlagsRow : NSObject
+
+@property (nonatomic, copy) NSString* domain;
+@property (nonatomic, copy) NSString* feature;
+@property (nonatomic) BOOL recorded;
+// The value from the system, before any override. Only meaningful when recorded.
+@property (nonatomic) BOOL enabled;
+@property (nonatomic) NSUInteger count;
+@property (nonatomic) LNFeatureFlagsOverrideChoice override;
+
+@end
+
+@implementation LNFeatureFlagsRow
+
+@end
+
 @interface LNFeatureFlagsWindowController : NSWindowController <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate>
 
 @end
 
 @implementation LNFeatureFlagsWindowController
 {
-	NSArray<LNFeatureFlagRecord*>* _allRecords;
-	NSArray<LNFeatureFlagRecord*>* _records;
+	NSArray<LNFeatureFlagsRow*>* _allRows;
+	// LNFeatureFlagsRow objects, plus NSString section titles (shown as group rows).
+	NSArray* _rows;
 	NSTableView* _tableView;
 	NSSearchField* _searchField;
 	NSTextField* _statusLabel;
@@ -136,9 +239,8 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 
 - (instancetype)init
 {
-	NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 480) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
-	window.title = [NSString stringWithFormat:@"Feature Flags — %@", NSProcessInfo.processInfo.processName];
-	window.minSize = NSMakeSize(400, 200);
+	NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 480) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
+	window.minSize = NSMakeSize(480, 200);
 	window.releasedWhenClosed = NO;
 
 	self = [super initWithWindow:window];
@@ -170,12 +272,14 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 	_tableView.usesAlternatingRowBackgroundColors = YES;
 	_tableView.allowsMultipleSelection = YES;
 	_tableView.style = NSTableViewStyleFullWidth;
+	_tableView.rowHeight = 24;
 
 	NSArray* columns = @[
 		@[@"domain", @"Domain", @180],
 		@[@"feature", @"Feature", @260],
 		@[@"enabled", @"Value", @70],
-		@[@"count", @"Calls", @70],
+		@[@"count", @"Calls", @60],
+		@[@"override", @"Override", @110],
 	];
 	for(NSArray* column in columns)
 	{
@@ -218,34 +322,104 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 	]];
 }
 
+// Recorded flags (while recording is on) plus every overridden flag, recorded or not.
 - (IBAction)refresh:(id)sender
 {
-	_allRecords = LNFeatureFlags.records;
-	[self _reloadRecords];
+	NSMutableDictionary<NSString*, LNFeatureFlagsRow*>* rows = [NSMutableDictionary new];
+	LNFeatureFlagsRow* (^rowFor)(NSString*, NSString*) = ^LNFeatureFlagsRow* (NSString* domain, NSString* feature) {
+		// Neither part can contain a NUL, so this key is unique.
+		NSString* key = [NSString stringWithFormat:@"%@%C%@", domain, (unichar)0, feature];
+		LNFeatureFlagsRow* row = rows[key];
+		if(row == nil)
+		{
+			row = [LNFeatureFlagsRow new];
+			row.domain = domain;
+			row.feature = feature;
+			rows[key] = row;
+		}
+
+		return row;
+	};
+
+	if(LNFeatureFlags.isRecordingEnabled)
+	{
+		for(LNFeatureFlagRecord* record in LNFeatureFlags.records)
+		{
+			LNFeatureFlagsRow* row = rowFor(record.domain, record.feature);
+			row.recorded = YES;
+			row.enabled = record.isEnabled;
+			row.count = record.count;
+		}
+	}
+
+	[LNFeatureFlags.overrides enumerateKeysAndObjectsUsingBlock:^(NSString* domain, NSDictionary<NSString*, NSNumber*>* features, BOOL* stop) {
+		[features enumerateKeysAndObjectsUsingBlock:^(NSString* feature, NSNumber* enabled, BOOL* stop) {
+			rowFor(domain, feature).override = enabled.boolValue ? LNFeatureFlagsOverrideChoiceEnabled : LNFeatureFlagsOverrideChoiceDisabled;
+		}];
+	}];
+
+	_allRows = rows.allValues;
+	// With recording off, the window only lists overrides.
+	self.window.title = [NSString stringWithFormat:@"%@ — %@", LNFeatureFlags.isRecordingEnabled ? @"Feature Flags" : @"Overridden Flags", NSProcessInfo.processInfo.processName];
+	[self _reloadRows];
 }
 
-- (void)_reloadRecords
+- (void)_reloadRows
 {
 	NSString* filter = _searchField.stringValue;
-	NSArray<LNFeatureFlagRecord*>* records = _allRecords;
+	NSArray<LNFeatureFlagsRow*>* rows = _allRows;
 	if(filter.length > 0)
 	{
-		records = [records filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LNFeatureFlagRecord* record, NSDictionary* bindings) {
-			return [record.domain localizedCaseInsensitiveContainsString:filter] || [record.feature localizedCaseInsensitiveContainsString:filter];
+		rows = [rows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LNFeatureFlagsRow* row, NSDictionary* bindings) {
+			return [row.domain localizedCaseInsensitiveContainsString:filter] || [row.feature localizedCaseInsensitiveContainsString:filter];
 		}]];
 	}
-	_records = [records sortedArrayUsingDescriptors:_tableView.sortDescriptors];
+	// Overridden flags always come first. With recording on, they get their own section above the requested flags.
+	NSPredicate* overridden = [NSPredicate predicateWithBlock:^BOOL(LNFeatureFlagsRow* row, NSDictionary* bindings) {
+		return row.override != LNFeatureFlagsOverrideChoiceDefault;
+	}];
+	NSArray<LNFeatureFlagsRow*>* overriddenRows = [[rows filteredArrayUsingPredicate:overridden] sortedArrayUsingDescriptors:_tableView.sortDescriptors];
+	NSArray<LNFeatureFlagsRow*>* otherRows = [[rows filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:overridden]] sortedArrayUsingDescriptors:_tableView.sortDescriptors];
+	NSMutableArray* sectionedRows = [NSMutableArray new];
+	BOOL showsSections = LNFeatureFlags.isRecordingEnabled && overriddenRows.count > 0;
+	if(showsSections)
+	{
+		[sectionedRows addObject:@"Overridden"];
+	}
+	[sectionedRows addObjectsFromArray:overriddenRows];
+	if(showsSections && otherRows.count > 0)
+	{
+		[sectionedRows addObject:@"Requested"];
+	}
+	[sectionedRows addObjectsFromArray:otherRows];
+	_rows = sectionedRows;
+	NSUInteger shownCount = rows.count;
 	[_tableView reloadData];
 
-	NSUInteger enabledCount = [[_allRecords indexesOfObjectsPassingTest:^BOOL(LNFeatureFlagRecord* record, NSUInteger idx, BOOL* stop) {
-		return record.isEnabled;
-	}] count];
-	NSString* status = [NSString stringWithFormat:@"%lu flags requested, %lu enabled", (unsigned long)_allRecords.count, (unsigned long)enabledCount];
-	if(_records.count != _allRecords.count)
+	NSUInteger recordedCount = 0;
+	NSUInteger enabledCount = 0;
+	NSUInteger overrideCount = 0;
+	for(LNFeatureFlagsRow* row in _allRows)
 	{
-		status = [status stringByAppendingFormat:@" — %lu shown", (unsigned long)_records.count];
+		recordedCount += row.recorded;
+		enabledCount += row.recorded && row.enabled;
+		overrideCount += row.override != LNFeatureFlagsOverrideChoiceDefault;
 	}
-	if(LNFeatureFlags.isFull)
+
+	NSString* status;
+	if(LNFeatureFlags.isRecordingEnabled)
+	{
+		status = [NSString stringWithFormat:@"%lu flags requested, %lu enabled, %lu overridden", (unsigned long)recordedCount, (unsigned long)enabledCount, (unsigned long)overrideCount];
+	}
+	else
+	{
+		status = [NSString stringWithFormat:@"Recording is off; showing overrides only (%lu)", (unsigned long)overrideCount];
+	}
+	if(shownCount != _allRows.count)
+	{
+		status = [status stringByAppendingFormat:@" — %lu shown", (unsigned long)shownCount];
+	}
+	if(LNFeatureFlags.isRecordingEnabled && LNFeatureFlags.isFull)
 	{
 		status = [status stringByAppendingString:@" — table full, new flags are not recorded"];
 	}
@@ -254,22 +428,103 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 
 - (void)controlTextDidChange:(NSNotification*)note
 {
-	[self _reloadRecords];
+	[self _reloadRows];
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView*)tableView
 {
-	return _records.count;
+	return _rows.count;
 }
 
-- (NSView*)tableView:(NSTableView*)tableView viewForTableColumn:(NSTableColumn*)tableColumn row:(NSInteger)row
+- (BOOL)tableView:(NSTableView*)tableView isGroupRow:(NSInteger)rowIndex
 {
+	return [_rows[rowIndex] isKindOfClass:NSString.class];
+}
+
+- (CGFloat)tableView:(NSTableView*)tableView heightOfRow:(NSInteger)rowIndex
+{
+	return [_rows[rowIndex] isKindOfClass:NSString.class] ? 26 : tableView.rowHeight;
+}
+
+- (BOOL)tableView:(NSTableView*)tableView shouldSelectRow:(NSInteger)rowIndex
+{
+	return ![_rows[rowIndex] isKindOfClass:NSString.class];
+}
+
+- (NSView*)tableView:(NSTableView*)tableView viewForTableColumn:(NSTableColumn*)tableColumn row:(NSInteger)rowIndex
+{
+	if([_rows[rowIndex] isKindOfClass:NSString.class])
+	{
+		// Group rows get a single view spanning the row (tableColumn is nil).
+		NSTableCellView* cell = [tableView makeViewWithIdentifier:@"section" owner:self];
+		if(cell == nil)
+		{
+			cell = [NSTableCellView new];
+			cell.identifier = @"section";
+
+			NSTextField* label = [NSTextField labelWithString:@""];
+			label.font = [NSFont boldSystemFontOfSize:NSFont.smallSystemFontSize];
+			label.textColor = NSColor.secondaryLabelColor;
+			label.translatesAutoresizingMaskIntoConstraints = NO;
+			[cell addSubview:label];
+			cell.textField = label;
+
+			[NSLayoutConstraint activateConstraints:@[
+				[label.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:4],
+				[label.trailingAnchor constraintLessThanOrEqualToAnchor:cell.trailingAnchor constant:-4],
+				[label.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+			]];
+		}
+		cell.textField.stringValue = _rows[rowIndex];
+
+		return cell;
+	}
+
+	LNFeatureFlagsRow* row = _rows[rowIndex];
+	NSString* identifier = tableColumn.identifier;
+
+	if([identifier isEqualToString:@"override"])
+	{
+		NSTableCellView* cell = [tableView makeViewWithIdentifier:identifier owner:self];
+		NSPopUpButton* popUp = cell.subviews.firstObject;
+		if(cell == nil)
+		{
+			cell = [NSTableCellView new];
+			cell.identifier = identifier;
+
+			popUp = [NSPopUpButton new];
+			popUp.controlSize = NSControlSizeSmall;
+			popUp.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+			popUp.bordered = NO;
+			popUp.translatesAutoresizingMaskIntoConstraints = NO;
+			[popUp setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+			for(NSArray* choice in @[@[@"Default", @(LNFeatureFlagsOverrideChoiceDefault)], @[@"Enabled", @(LNFeatureFlagsOverrideChoiceEnabled)], @[@"Disabled", @(LNFeatureFlagsOverrideChoiceDisabled)]])
+			{
+				[popUp addItemWithTitle:choice[0]];
+				popUp.lastItem.tag = [choice[1] integerValue];
+			}
+			popUp.target = self;
+			popUp.action = @selector(_overrideChanged:);
+			[cell addSubview:popUp];
+
+			[NSLayoutConstraint activateConstraints:@[
+				[popUp.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor],
+				[popUp.trailingAnchor constraintLessThanOrEqualToAnchor:cell.trailingAnchor],
+				[popUp.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+			]];
+		}
+
+		[popUp selectItemWithTag:row.override];
+
+		return cell;
+	}
+
 	// The table sizes the cell view to the row height; a bare label would draw its text at the top, so center it in a cell view.
-	NSTableCellView* cell = [tableView makeViewWithIdentifier:tableColumn.identifier owner:self];
+	NSTableCellView* cell = [tableView makeViewWithIdentifier:identifier owner:self];
 	if(cell == nil)
 	{
 		cell = [NSTableCellView new];
-		cell.identifier = tableColumn.identifier;
+		cell.identifier = identifier;
 
 		NSTextField* label = [NSTextField labelWithString:@""];
 		label.lineBreakMode = NSLineBreakByTruncatingMiddle;
@@ -286,42 +541,75 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 		]];
 	}
 
-	LNFeatureFlagRecord* record = _records[row];
-	NSString* identifier = tableColumn.identifier;
 	NSTextField* label = cell.textField;
 	if([identifier isEqualToString:@"domain"])
 	{
-		label.stringValue = record.domain;
+		label.stringValue = row.domain;
 	}
 	else if([identifier isEqualToString:@"feature"])
 	{
-		label.stringValue = record.feature;
+		label.stringValue = row.feature;
 	}
 	else if([identifier isEqualToString:@"enabled"])
 	{
-		label.stringValue = record.isEnabled ? @"Enabled" : @"Disabled";
+		label.stringValue = row.recorded ? (row.enabled ? @"Enabled" : @"Disabled") : @"—";
 	}
 	else
 	{
-		label.stringValue = [NSString stringWithFormat:@"%lu", (unsigned long)record.count];
+		label.stringValue = row.recorded ? [NSString stringWithFormat:@"%lu", (unsigned long)row.count] : @"—";
 	}
-	label.textColor = record.isEnabled ? NSColor.labelColor : NSColor.secondaryLabelColor;
+
+	// Dim flags that end up disabled for the app, counting overrides.
+	BOOL effectivelyEnabled = row.override == LNFeatureFlagsOverrideChoiceDefault ? row.recorded && row.enabled : row.override == LNFeatureFlagsOverrideChoiceEnabled;
+	label.textColor = effectivelyEnabled ? NSColor.labelColor : NSColor.secondaryLabelColor;
 
 	return cell;
 }
 
-- (void)tableView:(NSTableView*)tableView sortDescriptorsDidChange:(NSArray<NSSortDescriptor*>*)oldDescriptors
+- (void)_overrideChanged:(NSPopUpButton*)sender
 {
-	[self _reloadRecords];
+	NSInteger rowIndex = [_tableView rowForView:sender];
+	if(rowIndex < 0 || rowIndex >= (NSInteger)_rows.count || ![_rows[rowIndex] isKindOfClass:LNFeatureFlagsRow.class])
+	{
+		return;
+	}
+
+	LNFeatureFlagsRow* row = _rows[rowIndex];
+	NSNumber* value = nil;
+	switch(sender.selectedTag)
+	{
+		case LNFeatureFlagsOverrideChoiceEnabled:
+			value = @YES;
+			break;
+		case LNFeatureFlagsOverrideChoiceDisabled:
+			value = @NO;
+			break;
+		default:
+			break;
+	}
+	[LNFeatureFlags setOverride:value forDomain:row.domain feature:row.feature];
+
+	[self refresh:nil];
 }
 
-// Copies the selected rows as "domain/feature<tab>value" lines.
+- (void)tableView:(NSTableView*)tableView sortDescriptorsDidChange:(NSArray<NSSortDescriptor*>*)oldDescriptors
+{
+	[self _reloadRows];
+}
+
+// Copies the selected rows as "domain/feature<tab>value<tab>override" lines.
 - (IBAction)copy:(id)sender
 {
 	NSMutableArray<NSString*>* lines = [NSMutableArray new];
 	[_tableView.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL* stop) {
-		LNFeatureFlagRecord* record = self->_records[idx];
-		[lines addObject:[NSString stringWithFormat:@"%@/%@\t%@", record.domain, record.feature, record.isEnabled ? @"Enabled" : @"Disabled"]];
+		LNFeatureFlagsRow* row = self->_rows[idx];
+		if(![row isKindOfClass:LNFeatureFlagsRow.class])
+		{
+			return;
+		}
+		NSString* value = row.recorded ? (row.enabled ? @"Enabled" : @"Disabled") : @"Not recorded";
+		NSString* override = row.override == LNFeatureFlagsOverrideChoiceDefault ? @"" : (row.override == LNFeatureFlagsOverrideChoiceEnabled ? @"\tOverride: Enabled" : @"\tOverride: Disabled");
+		[lines addObject:[NSString stringWithFormat:@"%@/%@\t%@%@", row.domain, row.feature, value, override]];
 	}];
 	if(lines.count == 0)
 	{
@@ -338,9 +626,12 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 
 @implementation LNFeatureFlags
 
+static NSDictionary<NSString*, NSDictionary<NSString*, NSNumber*>*>* _overrides;
+static LNFeatureFlagsWindowController* _windowController;
+
 + (void)load
 {
-	// Only apps have a Debug menu to turn recording on, so don't load a defaults domain in every other process.
+	// Only apps have a Debug menu to change these, so don't load a defaults domain in every other process.
 	if(![NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"])
 	{
 		return;
@@ -348,6 +639,33 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 
 	id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)LNFeatureFlagsRecordingEnabledKey, kCFPreferencesCurrentApplication));
 	_recordingEnabled = [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+
+	// Keep only well-formed entries: domain → feature → BOOL.
+	NSDictionary* stored = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)LNFeatureFlagsOverridesKey, kCFPreferencesCurrentApplication));
+	NSMutableDictionary* overrides = [NSMutableDictionary new];
+	if([stored isKindOfClass:NSDictionary.class])
+	{
+		[stored enumerateKeysAndObjectsUsingBlock:^(id domain, id features, BOOL* stop) {
+			if(![domain isKindOfClass:NSString.class] || ![features isKindOfClass:NSDictionary.class])
+			{
+				return;
+			}
+
+			NSMutableDictionary* validFeatures = [NSMutableDictionary new];
+			[features enumerateKeysAndObjectsUsingBlock:^(id feature, id enabled, BOOL* stop) {
+				if([feature isKindOfClass:NSString.class] && [enabled isKindOfClass:NSNumber.class])
+				{
+					validFeatures[feature] = @([enabled boolValue]);
+				}
+			}];
+			if(validFeatures.count > 0)
+			{
+				overrides[domain] = [validFeatures copy];
+			}
+		}];
+	}
+	_overrides = [overrides copy];
+	LNFeatureFlagsPublishOverrides(_overrides);
 }
 
 + (BOOL)isRecordingEnabled
@@ -360,6 +678,37 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 	_recordingEnabled = recordingEnabled;
 
 	CFPreferencesSetAppValue((__bridge CFStringRef)LNFeatureFlagsRecordingEnabledKey, recordingEnabled ? kCFBooleanTrue : NULL, kCFPreferencesCurrentApplication);
+	CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+
+	// The window's title and contents depend on whether recording is on.
+	if(_windowController.window.isVisible)
+	{
+		[_windowController refresh:nil];
+	}
+}
+
++ (NSDictionary<NSString*, NSDictionary<NSString*, NSNumber*>*>*)overrides
+{
+	return _overrides ?: @{};
+}
+
++ (nullable NSNumber*)overrideForDomain:(NSString*)domain feature:(NSString*)feature
+{
+	return _overrides[domain][feature];
+}
+
++ (void)setOverride:(nullable NSNumber*)enabled forDomain:(NSString*)domain feature:(NSString*)feature
+{
+	NSMutableDictionary* overrides = [_overrides mutableCopy] ?: [NSMutableDictionary new];
+	NSMutableDictionary* features = [overrides[domain] mutableCopy] ?: [NSMutableDictionary new];
+	features[feature] = enabled != nil ? @(enabled.boolValue) : nil;
+	overrides[domain] = features.count > 0 ? [features copy] : nil;
+	_overrides = [overrides copy];
+
+	LNFeatureFlagsPublishOverrides(_overrides);
+
+	// Remove the key entirely once nothing is overridden.
+	CFPreferencesSetAppValue((__bridge CFStringRef)LNFeatureFlagsOverridesKey, _overrides.count > 0 ? (__bridge CFPropertyListRef)_overrides : NULL, kCFPreferencesCurrentApplication);
 	CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 }
 
@@ -409,15 +758,14 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 
 + (void)showWindow
 {
-	static LNFeatureFlagsWindowController* windowController;
-	if(windowController == nil)
+	if(_windowController == nil)
 	{
-		windowController = [LNFeatureFlagsWindowController new];
+		_windowController = [LNFeatureFlagsWindowController new];
 	}
 
-	[windowController refresh:nil];
-	[windowController showWindow:nil];
-	[windowController.window makeKeyAndOrderFront:nil];
+	[_windowController refresh:nil];
+	[_windowController showWindow:nil];
+	[_windowController.window makeKeyAndOrderFront:nil];
 }
 
 @end

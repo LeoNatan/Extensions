@@ -284,7 +284,7 @@ static LNOverride* LNOverrideMakeDisableWritingTools(void)
 // screencaptureui shows a recording as a Live Activity in the menu bar when the MenuBar/LiveActivitiesQFA feature flag
 // is on; otherwise it uses its old status item with the stop button. It asks through FeatureFlags.isFeatureEnabled(_:),
 // which calls _os_feature_enabled_impl(), so interpose that and answer NO for this flag in screencaptureui.
-// The interposer also records every query for the Feature Flags window (LNFeatureFlags.h).
+// The interposer also records queries and applies per-app overrides for the Feature Flags window (LNFeatureFlags.h).
 // (FEATUREFLAGS_DISABLED doesn't work here: libsystem_featureflags only honors it if it is set when the process starts.)
 // screencaptureui is launched on demand, and asks once it is recording, so a change applies to the next recording.
 extern bool _os_feature_enabled_impl(const char* domain, const char* feature);
@@ -293,19 +293,18 @@ static BOOL _isScreenCaptureUI;
 static __weak LNOverride* _legacyScreenRecordingIndicatorOverride;
 
 // Can be called before anything else in this library is set up, so only touch Objective-C once +load has run.
+// Records the system's answer, then applies the overrides: per-app ones from the Feature Flags window win.
 static bool LNOverrideFeatureEnabled(const char* domain, const char* feature)
 {
-	bool enabled;
+	bool enabled = _os_feature_enabled_impl(domain, feature);
+	LNFeatureFlagsRecord(domain, feature, enabled);
+
 	if(_isScreenCaptureUI && strcmp(domain, "MenuBar") == 0 && strcmp(feature, "LiveActivitiesQFA") == 0 && _legacyScreenRecordingIndicatorOverride.isEnabled)
 	{
 		enabled = false;
 	}
-	else
-	{
-		enabled = _os_feature_enabled_impl(domain, feature);
-	}
 
-	LNFeatureFlagsRecord(domain, feature, enabled);
+	LNFeatureFlagsApplyOverride(domain, feature, &enabled);
 
 	return enabled;
 }
