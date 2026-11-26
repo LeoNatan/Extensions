@@ -10,6 +10,8 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import <stdatomic.h>
+@import ActivityKit;
 
 @interface NSButtonCell ()
 
@@ -279,27 +281,38 @@ static LNOverride* LNOverrideMakeDisableWritingTools(void)
 	}];
 }
 
-#pragma mark Legacy screen recording indicator
+#pragma mark Disable Live Activities
 
-// screencaptureui shows a recording as a Live Activity in the menu bar when the MenuBar/LiveActivitiesQFA feature flag
-// is on; otherwise it uses its old status item with the stop button. It asks through FeatureFlags.isFeatureEnabled(_:),
-// which calls _os_feature_enabled_impl(), so interpose that and answer NO for this flag in screencaptureui.
+// Two parts:
+// - The MenuBar/LiveActivitiesQFA feature flag, which screencaptureui, ControlCenter, MenuBarAgent and others ask
+//   through FeatureFlags.isFeatureEnabled(_:). That calls _os_feature_enabled_impl(), so interpose it and answer NO for
+//   this flag in every process. With the flag off, screencaptureui goes back to its old status item with the stop button.
+//   The menu bar's Live Activities don't depend on it, though, so:
+// - MenuBarAgent (MenuBarLiveActivitiesComponent) and ControlCenter get Live Activities from ActivityKit's
+//   ActivityCenter.observeDescriptorContentStates(matching:) and observeDescriptorStates(matching:), which return
+//   AnyPublisher<[ActivityDescriptor(Content)State], Error>. Interpose both with wrappers that publish no activities
+//   while the override is enabled. AppKit apps load ActivityKit anyway, so linking it costs nothing.
 // The interposer also records queries and applies per-app overrides for the Feature Flags window (LNFeatureFlags.h).
 // (FEATUREFLAGS_DISABLED doesn't work here: libsystem_featureflags only honors it if it is set when the process starts.)
-// screencaptureui is launched on demand, and asks once it is recording, so a change applies to the next recording.
+// Processes that cache the flag's value only see a change after relaunching; the publishers apply a change on the
+// next Live Activity update.
 extern bool _os_feature_enabled_impl(const char* domain, const char* feature);
 
-static BOOL _isScreenCaptureUI;
-static __weak LNOverride* _legacyScreenRecordingIndicatorOverride;
+static _Atomic bool _liveActivitiesDisabled;
 
-// Can be called before anything else in this library is set up, so only touch Objective-C once +load has run.
+static bool LNLiveActivitiesAreDisabled(void)
+{
+	return atomic_load_explicit(&_liveActivitiesDisabled, memory_order_relaxed);
+}
+
+// Can be called before anything else in this library is set up, so it is plain C.
 // Records the system's answer, then applies the overrides: per-app ones from the Feature Flags window win.
 static bool LNOverrideFeatureEnabled(const char* domain, const char* feature)
 {
 	bool enabled = _os_feature_enabled_impl(domain, feature);
 	LNFeatureFlagsRecord(domain, feature, enabled);
 
-	if(_isScreenCaptureUI && strcmp(domain, "MenuBar") == 0 && strcmp(feature, "LiveActivitiesQFA") == 0 && _legacyScreenRecordingIndicatorOverride.isEnabled)
+	if(LNLiveActivitiesAreDisabled() && strcmp(domain, "MenuBar") == 0 && strcmp(feature, "LiveActivitiesQFA") == 0)
 	{
 		enabled = false;
 	}
@@ -314,13 +327,56 @@ __attribute__((used, section("__DATA,__interpose"))) static const struct {
 	const void* replacee;
 } LNOverrideFeatureEnabledInterpose = { (const void*)LNOverrideFeatureEnabled, (const void*)_os_feature_enabled_impl };
 
-static LNOverride* LNOverrideMakeLegacyScreenRecordingIndicator(void)
+// ActivityCenter.observeDescriptorStates(matching:) and observeDescriptorContentStates(matching:) (dispatch thunks):
+// the predicate is passed indirectly, self in the context register and the error in the error register; the
+// AnyPublisher is returned at +1.
+#define LN_SWIFTCALL __attribute__((swiftcall))
+#define LN_ACTIVITY_CENTER_OBSERVE(name) void* name(const void* predicate, void* __attribute__((swift_context)) center, void** __attribute__((swift_error_result)) error)
+extern LN_ACTIVITY_CENTER_OBSERVE(LNActivityCenterObserveDescriptorStates) LN_SWIFTCALL __asm__("_$s11ActivityKit0A6CenterC23observeDescriptorStates8matching7Combine12AnyPublisherVySayAA0aE5StateVGs5Error_pGAA0A9PredicateV_tKFTj");
+extern LN_ACTIVITY_CENTER_OBSERVE(LNActivityCenterObserveDescriptorContentStates) LN_SWIFTCALL __asm__("_$s11ActivityKit0A6CenterC30observeDescriptorContentStates8matching7Combine12AnyPublisherVySayAA0aeF5StateVGs5Error_pGAA0A9PredicateV_tKFTj");
+// Type metadata accessors for ActivityDescriptorState and ActivityDescriptorContentState.
+extern const void* LNActivityDescriptorStateMetadataAccessor(size_t request) LN_SWIFTCALL __asm__("_$s11ActivityKit0A15DescriptorStateVMa");
+extern const void* LNActivityDescriptorContentStateMetadataAccessor(size_t request) LN_SWIFTCALL __asm__("_$s11ActivityKit0A22DescriptorContentStateVMa");
+
+// LNLiveActivities.swift
+extern void* LNLiveActivitiesFilterDescriptorStates(void* publisher, const void* stateType, bool (*isDisabled)(void));
+
+LN_SWIFTCALL static LN_ACTIVITY_CENTER_OBSERVE(LNOverrideObserveDescriptorStates)
 {
-	return [[LNOverride alloc] initWithTitle:@"Legacy Screen Recording Indicator" defaultsKey:@"LNOverrideLegacyScreenRecordingIndicator" install:^(LNOverride* override) {
-		_legacyScreenRecordingIndicatorOverride = override;
-		_isScreenCaptureUI = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.screencaptureui"];
+	void* publisher = LNActivityCenterObserveDescriptorStates(predicate, center, error);
+	if(*error != NULL)
+	{
+		return publisher;
+	}
+
+	return LNLiveActivitiesFilterDescriptorStates(publisher, LNActivityDescriptorStateMetadataAccessor(0), LNLiveActivitiesAreDisabled);
+}
+
+LN_SWIFTCALL static LN_ACTIVITY_CENTER_OBSERVE(LNOverrideObserveDescriptorContentStates)
+{
+	void* publisher = LNActivityCenterObserveDescriptorContentStates(predicate, center, error);
+	if(*error != NULL)
+	{
+		return publisher;
+	}
+
+	return LNLiveActivitiesFilterDescriptorStates(publisher, LNActivityDescriptorContentStateMetadataAccessor(0), LNLiveActivitiesAreDisabled);
+}
+
+__attribute__((used, section("__DATA,__interpose"))) static const struct {
+	const void* replacement;
+	const void* replacee;
+} LNOverrideObserveDescriptorStatesInterpose[] = {
+	{ (const void*)LNOverrideObserveDescriptorStates, (const void*)LNActivityCenterObserveDescriptorStates },
+	{ (const void*)LNOverrideObserveDescriptorContentStates, (const void*)LNActivityCenterObserveDescriptorContentStates },
+};
+
+static LNOverride* LNOverrideMakeDisableLiveActivities(void)
+{
+	return [[LNOverride alloc] initWithTitle:@"Disable Live Activities" defaultsKey:@"LNOverrideDisableLiveActivities" install:^(LNOverride* override) {
+		atomic_store(&_liveActivitiesDisabled, override.isEnabled);
 	} changed:^(LNOverride* override) {
-		// Applies to the next recording.
+		atomic_store(&_liveActivitiesDisabled, override.isEnabled);
 	}];
 }
 
@@ -353,7 +409,7 @@ static NSArray<LNOverride*>* _allOverrides;
 	}
 
 	[overrides addObject:LNOverrideMakeDisableWritingTools()];
-	[overrides addObject:LNOverrideMakeLegacyScreenRecordingIndicator()];
+	[overrides addObject:LNOverrideMakeDisableLiveActivities()];
 
 	_allOverrides = [overrides copy];
 
