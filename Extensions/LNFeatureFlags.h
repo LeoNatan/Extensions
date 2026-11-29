@@ -21,7 +21,7 @@ void LNFeatureFlagsRecord(const char* domain, const char* feature, bool enabled)
 // LNFeatureFlagsRecord(); costs a single load when nothing is overridden.
 bool LNFeatureFlagsApplyOverride(const char* domain, const char* feature, bool* enabled);
 
-@interface LNFeatureFlagRecord : NSObject
+@interface LNExtFeatureFlagRecord : NSObject
 
 @property (nonatomic, copy, readonly) NSString* domain;
 @property (nonatomic, copy, readonly) NSString* feature;
@@ -30,12 +30,12 @@ bool LNFeatureFlagsApplyOverride(const char* domain, const char* feature, bool* 
 
 @end
 
-@interface LNFeatureFlags : NSObject
+@interface LNExtFeatureFlags : NSObject
 
 // Off by default. Saved per app (in the app's own defaults domain) and read when an app launches, so it applies from
 // launch on. Hashing every query slows down launch, so only turn it on for apps being investigated.
 @property (class, nonatomic, getter=isRecordingEnabled) BOOL recordingEnabled;
-@property (class, nonatomic, copy, readonly) NSArray<LNFeatureFlagRecord*>* records;
+@property (class, nonatomic, copy, readonly) NSArray<LNExtFeatureFlagRecord*>* records;
 
 // Per-app overrides (domain → feature → BOOL), saved in the app's own defaults domain and applied from launch on,
 // whether recording is on or not. Callers that cache a flag's value only see a change after relaunching.

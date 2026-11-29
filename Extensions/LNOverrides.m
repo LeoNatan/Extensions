@@ -221,7 +221,7 @@ static LNOverride* LNOverrideMakeDisableProofreadingAnimation(void)
 		return nil;
 	}
 
-	return [[LNOverride alloc] initWithTitle:@"Disable Proofreading Animation" defaultsKey:@"NSTextViewAnimateAlwaysOnProofreadingSuggestions" enabledValue:@NO install:^(LNOverride* override) {
+	return [[LNOverride alloc] initWithTitle:@"Disable Grammar Animation" defaultsKey:@"NSTextViewAnimateAlwaysOnProofreadingSuggestions" enabledValue:@NO install:^(LNOverride* override) {
 		__weak LNOverride* weakOverride = override;
 		void (*orig)(id, SEL, NSRange, NSInteger) = (void*)method_getImplementation(m);
 		method_setImplementation(m, imp_implementationWithBlock(^(NSTextView* _self, NSRange range, NSInteger spellingStateValue) {

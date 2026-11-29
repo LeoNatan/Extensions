@@ -21,7 +21,7 @@
 
 @end
 
-@interface LNFeatureFlagsDebugMenuProvider : NSObject <NSMenuItemValidation>
+@interface LNExtFeatureFlagsDebugMenuProvider : NSObject <NSMenuItemValidation>
 
 - (NSMenuItem*)menuItem;
 
@@ -41,7 +41,7 @@
 
 	NSArray* (*orig)(id, SEL) = (void*)method_getImplementation(m);
 	method_setImplementation(m, imp_implementationWithBlock(^NSArray*(id _self) {
-		return [@[NSStringFromClass(LNOverridesDebugMenuProvider.class), NSStringFromClass(LNFeatureFlagsDebugMenuProvider.class)] arrayByAddingObjectsFromArray:orig(_self, sel)];
+		return [@[NSStringFromClass(LNOverridesDebugMenuProvider.class), NSStringFromClass(LNExtFeatureFlagsDebugMenuProvider.class)] arrayByAddingObjectsFromArray:orig(_self, sel)];
 	}));
 }
 
@@ -82,7 +82,7 @@
 
 // Recording is off by default and set per app, since hashing every feature flag query slows down launch.
 // Overrides are per app too, and apply whether recording is on or not.
-@implementation LNFeatureFlagsDebugMenuProvider
+@implementation LNExtFeatureFlagsDebugMenuProvider
 
 - (NSMenuItem*)menuItem
 {
@@ -104,19 +104,19 @@
 
 - (void)_toggleRecording:(NSMenuItem*)sender
 {
-	LNFeatureFlags.recordingEnabled = !LNFeatureFlags.isRecordingEnabled;
+	LNExtFeatureFlags.recordingEnabled = !LNExtFeatureFlags.isRecordingEnabled;
 }
 
 - (void)_showFeatureFlags:(NSMenuItem*)sender
 {
-	[LNFeatureFlags showWindow];
+	[LNExtFeatureFlags showWindow];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem*)menuItem
 {
 	if(menuItem.action == @selector(_toggleRecording:))
 	{
-		menuItem.state = LNFeatureFlags.isRecordingEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+		menuItem.state = LNExtFeatureFlags.isRecordingEnabled ? NSControlStateValueOn : NSControlStateValueOff;
 		return YES;
 	}
 

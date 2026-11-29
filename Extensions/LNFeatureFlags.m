@@ -180,7 +180,7 @@ static void LNFeatureFlagsPublishOverrides(NSDictionary<NSString*, NSDictionary<
 	atomic_store_explicit(&_overrideSnapshot, snapshot, memory_order_release);
 }
 
-@implementation LNFeatureFlagRecord
+@implementation LNExtFeatureFlagRecord
 
 - (instancetype)initWithDomain:(NSString*)domain feature:(NSString*)feature enabled:(BOOL)enabled count:(NSUInteger)count
 {
@@ -207,7 +207,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 };
 
 // A table row: a recorded flag, an overridden flag, or both.
-@interface LNFeatureFlagsRow : NSObject
+@interface LNExtFeatureFlagsRow : NSObject
 
 @property (nonatomic, copy) NSString* domain;
 @property (nonatomic, copy) NSString* feature;
@@ -219,18 +219,18 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 
 @end
 
-@implementation LNFeatureFlagsRow
+@implementation LNExtFeatureFlagsRow
 
 @end
 
-@interface LNFeatureFlagsWindowController : NSWindowController <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate>
+@interface LNExtFeatureFlagsWindowController : NSWindowController <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate>
 
 @end
 
-@implementation LNFeatureFlagsWindowController
+@implementation LNExtFeatureFlagsWindowController
 {
-	NSArray<LNFeatureFlagsRow*>* _allRows;
-	// LNFeatureFlagsRow objects, plus NSString section titles (shown as group rows).
+	NSArray<LNExtFeatureFlagsRow*>* _allRows;
+	// LNExtFeatureFlagsRow objects, plus NSString section titles (shown as group rows).
 	NSArray* _rows;
 	NSTableView* _tableView;
 	NSSearchField* _searchField;
@@ -325,14 +325,14 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 // Recorded flags (while recording is on) plus every overridden flag, recorded or not.
 - (IBAction)refresh:(id)sender
 {
-	NSMutableDictionary<NSString*, LNFeatureFlagsRow*>* rows = [NSMutableDictionary new];
-	LNFeatureFlagsRow* (^rowFor)(NSString*, NSString*) = ^LNFeatureFlagsRow* (NSString* domain, NSString* feature) {
+	NSMutableDictionary<NSString*, LNExtFeatureFlagsRow*>* rows = [NSMutableDictionary new];
+	LNExtFeatureFlagsRow* (^rowFor)(NSString*, NSString*) = ^LNExtFeatureFlagsRow* (NSString* domain, NSString* feature) {
 		// Neither part can contain a NUL, so this key is unique.
 		NSString* key = [NSString stringWithFormat:@"%@%C%@", domain, (unichar)0, feature];
-		LNFeatureFlagsRow* row = rows[key];
+		LNExtFeatureFlagsRow* row = rows[key];
 		if(row == nil)
 		{
-			row = [LNFeatureFlagsRow new];
+			row = [LNExtFeatureFlagsRow new];
 			row.domain = domain;
 			row.feature = feature;
 			rows[key] = row;
@@ -341,18 +341,18 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 		return row;
 	};
 
-	if(LNFeatureFlags.isRecordingEnabled)
+	if(LNExtFeatureFlags.isRecordingEnabled)
 	{
-		for(LNFeatureFlagRecord* record in LNFeatureFlags.records)
+		for(LNExtFeatureFlagRecord* record in LNExtFeatureFlags.records)
 		{
-			LNFeatureFlagsRow* row = rowFor(record.domain, record.feature);
+			LNExtFeatureFlagsRow* row = rowFor(record.domain, record.feature);
 			row.recorded = YES;
 			row.enabled = record.isEnabled;
 			row.count = record.count;
 		}
 	}
 
-	[LNFeatureFlags.overrides enumerateKeysAndObjectsUsingBlock:^(NSString* domain, NSDictionary<NSString*, NSNumber*>* features, BOOL* stop) {
+	[LNExtFeatureFlags.overrides enumerateKeysAndObjectsUsingBlock:^(NSString* domain, NSDictionary<NSString*, NSNumber*>* features, BOOL* stop) {
 		[features enumerateKeysAndObjectsUsingBlock:^(NSString* feature, NSNumber* enabled, BOOL* stop) {
 			rowFor(domain, feature).override = enabled.boolValue ? LNFeatureFlagsOverrideChoiceEnabled : LNFeatureFlagsOverrideChoiceDisabled;
 		}];
@@ -360,28 +360,28 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 
 	_allRows = rows.allValues;
 	// With recording off, the window only lists overrides.
-	self.window.title = [NSString stringWithFormat:@"%@ — %@", LNFeatureFlags.isRecordingEnabled ? @"Feature Flags" : @"Overridden Flags", NSProcessInfo.processInfo.processName];
+	self.window.title = [NSString stringWithFormat:@"%@ — %@", LNExtFeatureFlags.isRecordingEnabled ? @"Feature Flags" : @"Overridden Flags", NSProcessInfo.processInfo.processName];
 	[self _reloadRows];
 }
 
 - (void)_reloadRows
 {
 	NSString* filter = _searchField.stringValue;
-	NSArray<LNFeatureFlagsRow*>* rows = _allRows;
+	NSArray<LNExtFeatureFlagsRow*>* rows = _allRows;
 	if(filter.length > 0)
 	{
-		rows = [rows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LNFeatureFlagsRow* row, NSDictionary* bindings) {
+		rows = [rows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LNExtFeatureFlagsRow* row, NSDictionary* bindings) {
 			return [row.domain localizedCaseInsensitiveContainsString:filter] || [row.feature localizedCaseInsensitiveContainsString:filter];
 		}]];
 	}
 	// Overridden flags always come first. With recording on, they get their own section above the requested flags.
-	NSPredicate* overridden = [NSPredicate predicateWithBlock:^BOOL(LNFeatureFlagsRow* row, NSDictionary* bindings) {
+	NSPredicate* overridden = [NSPredicate predicateWithBlock:^BOOL(LNExtFeatureFlagsRow* row, NSDictionary* bindings) {
 		return row.override != LNFeatureFlagsOverrideChoiceDefault;
 	}];
-	NSArray<LNFeatureFlagsRow*>* overriddenRows = [[rows filteredArrayUsingPredicate:overridden] sortedArrayUsingDescriptors:_tableView.sortDescriptors];
-	NSArray<LNFeatureFlagsRow*>* otherRows = [[rows filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:overridden]] sortedArrayUsingDescriptors:_tableView.sortDescriptors];
+	NSArray<LNExtFeatureFlagsRow*>* overriddenRows = [[rows filteredArrayUsingPredicate:overridden] sortedArrayUsingDescriptors:_tableView.sortDescriptors];
+	NSArray<LNExtFeatureFlagsRow*>* otherRows = [[rows filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:overridden]] sortedArrayUsingDescriptors:_tableView.sortDescriptors];
 	NSMutableArray* sectionedRows = [NSMutableArray new];
-	BOOL showsSections = LNFeatureFlags.isRecordingEnabled && overriddenRows.count > 0;
+	BOOL showsSections = LNExtFeatureFlags.isRecordingEnabled && overriddenRows.count > 0;
 	if(showsSections)
 	{
 		[sectionedRows addObject:@"Overridden"];
@@ -399,7 +399,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 	NSUInteger recordedCount = 0;
 	NSUInteger enabledCount = 0;
 	NSUInteger overrideCount = 0;
-	for(LNFeatureFlagsRow* row in _allRows)
+	for(LNExtFeatureFlagsRow* row in _allRows)
 	{
 		recordedCount += row.recorded;
 		enabledCount += row.recorded && row.enabled;
@@ -407,7 +407,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 	}
 
 	NSString* status;
-	if(LNFeatureFlags.isRecordingEnabled)
+	if(LNExtFeatureFlags.isRecordingEnabled)
 	{
 		status = [NSString stringWithFormat:@"%lu flags requested, %lu enabled, %lu overridden", (unsigned long)recordedCount, (unsigned long)enabledCount, (unsigned long)overrideCount];
 	}
@@ -415,7 +415,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 	{
 		status = [NSString stringWithFormat:@"Recording is off; showing overrides only (%lu)", (unsigned long)overrideCount];
 	}
-	if(LNFeatureFlags.areOverridesSuspended)
+	if(LNExtFeatureFlags.areOverridesSuspended)
 	{
 		status = [status stringByAppendingString:@" — overrides are suspended for this launch (Option-Shift held at launch)"];
 	}
@@ -423,7 +423,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 	{
 		status = [status stringByAppendingFormat:@" — %lu shown", (unsigned long)shownCount];
 	}
-	if(LNFeatureFlags.isRecordingEnabled && LNFeatureFlags.isFull)
+	if(LNExtFeatureFlags.isRecordingEnabled && LNExtFeatureFlags.isFull)
 	{
 		status = [status stringByAppendingString:@" — table full, new flags are not recorded"];
 	}
@@ -484,7 +484,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 		return cell;
 	}
 
-	LNFeatureFlagsRow* row = _rows[rowIndex];
+	LNExtFeatureFlagsRow* row = _rows[rowIndex];
 	NSString* identifier = tableColumn.identifier;
 
 	if([identifier isEqualToString:@"override"])
@@ -573,12 +573,12 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 - (void)_overrideChanged:(NSPopUpButton*)sender
 {
 	NSInteger rowIndex = [_tableView rowForView:sender];
-	if(rowIndex < 0 || rowIndex >= (NSInteger)_rows.count || ![_rows[rowIndex] isKindOfClass:LNFeatureFlagsRow.class])
+	if(rowIndex < 0 || rowIndex >= (NSInteger)_rows.count || ![_rows[rowIndex] isKindOfClass:LNExtFeatureFlagsRow.class])
 	{
 		return;
 	}
 
-	LNFeatureFlagsRow* row = _rows[rowIndex];
+	LNExtFeatureFlagsRow* row = _rows[rowIndex];
 	NSNumber* value = nil;
 	switch(sender.selectedTag)
 	{
@@ -591,7 +591,7 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 		default:
 			break;
 	}
-	[LNFeatureFlags setOverride:value forDomain:row.domain feature:row.feature];
+	[LNExtFeatureFlags setOverride:value forDomain:row.domain feature:row.feature];
 
 	[self refresh:nil];
 }
@@ -606,8 +606,8 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 {
 	NSMutableArray<NSString*>* lines = [NSMutableArray new];
 	[_tableView.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL* stop) {
-		LNFeatureFlagsRow* row = self->_rows[idx];
-		if(![row isKindOfClass:LNFeatureFlagsRow.class])
+		LNExtFeatureFlagsRow* row = self->_rows[idx];
+		if(![row isKindOfClass:LNExtFeatureFlagsRow.class])
 		{
 			return;
 		}
@@ -628,10 +628,10 @@ typedef NS_ENUM(NSInteger, LNFeatureFlagsOverrideChoice) {
 
 #pragma mark -
 
-@implementation LNFeatureFlags
+@implementation LNExtFeatureFlags
 
 static NSDictionary<NSString*, NSDictionary<NSString*, NSNumber*>*>* _overrides;
-static LNFeatureFlagsWindowController* _windowController;
+static LNExtFeatureFlagsWindowController* _windowController;
 static BOOL _overridesSuspended;
 
 + (void)load
@@ -734,7 +734,7 @@ static BOOL _overridesSuspended;
 	CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 }
 
-+ (NSArray<LNFeatureFlagRecord*>*)records
++ (NSArray<LNExtFeatureFlagRecord*>*)records
 {
 	// Copy the C strings while locked; build the objects after, so allocations made here don't race new entries.
 	typedef struct { char* domain; char* feature; uint32_t count; bool enabled; } LNFeatureFlagsSnapshot;
@@ -757,12 +757,12 @@ static BOOL _overridesSuspended;
 	}
 	os_unfair_lock_unlock(&_lock);
 
-	NSMutableArray<LNFeatureFlagRecord*>* records = [NSMutableArray arrayWithCapacity:snapshotCount];
+	NSMutableArray<LNExtFeatureFlagRecord*>* records = [NSMutableArray arrayWithCapacity:snapshotCount];
 	for(uint32_t idx = 0; idx < snapshotCount; idx++)
 	{
 		NSString* domain = @(snapshot[idx].domain) ?: @"";
 		NSString* feature = @(snapshot[idx].feature) ?: @"";
-		[records addObject:[[LNFeatureFlagRecord alloc] initWithDomain:domain feature:feature enabled:snapshot[idx].enabled count:snapshot[idx].count]];
+		[records addObject:[[LNExtFeatureFlagRecord alloc] initWithDomain:domain feature:feature enabled:snapshot[idx].enabled count:snapshot[idx].count]];
 	}
 	free(snapshot);
 
@@ -782,7 +782,7 @@ static BOOL _overridesSuspended;
 {
 	if(_windowController == nil)
 	{
-		_windowController = [LNFeatureFlagsWindowController new];
+		_windowController = [LNExtFeatureFlagsWindowController new];
 	}
 
 	[_windowController refresh:nil];
