@@ -99,6 +99,189 @@ static void LNToolbarPlatterAddFrameOverride(Class cls, SEL sel)
 	}), method_getTypeEncoding(m));
 }
 
+// Terminal sizes its windows to the active shell's rows and columns: -[TTWindowController updateWindowGeometry] sets
+// the window's frame to fit the grid, plus the find bar while it is shown. A window that can't grow, e.g. one as tall as
+// the screen, keeps its frame when a bar appears, so the grid loses rows to the bar; when the bar goes away, the window
+// shrinks to the remaining rows.
+// - The find bar: -[TTPane setFindBarVisible:] (and -setFindBarView:, -findBarViewDidChangeHeight) calls
+//   -updateWindowGeometry. Keep the window's frame while it runs; it then fits the grid to the window, so the grid gives
+//   its rows to the find bar, then takes them back.
+// - The tab bar: -[TTWindowController newTab:], -[TTApplication openFolder:inNewTab:] and -[TTWindow toggleTabBar:] set
+//   the row count from before the tab bar appeared, growing the window, if it can; when closing one of two tabs,
+//   -[TTWindow close] gives the remaining tab the closing tab's row count (or content size, if split), which is short by
+//   the tab bar. Put each tab group back in the frame it had before; the grid follows the window as in a live resize.
+static NSUInteger LNTerminalFindBarChangeDepth;
+static BOOL LNTerminalKeepWindowFrame;
+
+static NSMapTable<NSWindowTabGroup*, NSValue*>* LNTerminalTabGroupFrames(void)
+{
+	Class windowClass = NSClassFromString(@"TTWindow");
+	NSMapTable<NSWindowTabGroup*, NSValue*>* frames = [NSMapTable strongToStrongObjectsMapTable];
+	for(NSWindow* window in NSApp.windows)
+	{
+		if(![window isKindOfClass:windowClass])
+		{
+			continue;
+		}
+
+		NSWindowTabGroup* tabGroup = window.tabGroup;
+		NSWindow* selectedWindow = tabGroup.selectedWindow;
+		if(selectedWindow == nil || [frames objectForKey:tabGroup] != nil || (selectedWindow.styleMask & NSWindowStyleMaskFullScreen) != 0)
+		{
+			continue;
+		}
+
+		[frames setObject:[NSValue valueWithRect:selectedWindow.frame] forKey:tabGroup];
+	}
+
+	return frames;
+}
+
+static void LNTerminalRestoreTabGroupFrames(NSMapTable<NSWindowTabGroup*, NSValue*>* frames)
+{
+	for(NSWindowTabGroup* tabGroup in frames)
+	{
+		NSWindow* selectedWindow = tabGroup.selectedWindow;
+		NSRect frame = [frames objectForKey:tabGroup].rectValue;
+		if(selectedWindow != nil && (selectedWindow.styleMask & NSWindowStyleMaskFullScreen) == 0 && !NSEqualRects(selectedWindow.frame, frame))
+		{
+			[selectedWindow setFrame:frame display:YES];
+		}
+	}
+}
+
+static void LNTerminalKeepTabGroupFramesDuringObjectMethod(Class cls, SEL sel)
+{
+	Method m = class_getInstanceMethod(cls, sel);
+	if(m == NULL)
+	{
+		return;
+	}
+
+	void (*orig)(id, SEL, id) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^(id _self, id arg) {
+		NSMapTable<NSWindowTabGroup*, NSValue*>* frames = LNTerminalTabGroupFrames();
+		orig(_self, sel, arg);
+		LNTerminalRestoreTabGroupFrames(frames);
+	}));
+}
+
+static void LNTerminalInstallKeepWindowFrame(void)
+{
+	Class windowClass = NSClassFromString(@"TTWindow");
+	Class paneClass = NSClassFromString(@"TTPane");
+
+	{
+		SEL updateSel = NSSelectorFromString(@"updateWindowGeometry");
+		SEL frameSel = @selector(setFrame:display:);
+		Method updateMethod = class_getInstanceMethod(NSClassFromString(@"TTWindowController"), updateSel);
+		Method frameMethod = class_getInstanceMethod(windowClass, frameSel);
+		if(updateMethod != NULL && frameMethod != NULL)
+		{
+			void (*origUpdate)(id, SEL) = (void*)method_getImplementation(updateMethod);
+			method_setImplementation(updateMethod, imp_implementationWithBlock(^(id _self) {
+				BOOL wasKeeping = LNTerminalKeepWindowFrame;
+				LNTerminalKeepWindowFrame = LNTerminalFindBarChangeDepth > 0;
+				origUpdate(_self, updateSel);
+				LNTerminalKeepWindowFrame = wasKeeping;
+			}));
+
+			void (*origFrame)(id, SEL, NSRect, BOOL) = (void*)method_getImplementation(frameMethod);
+			method_setImplementation(frameMethod, imp_implementationWithBlock(^(NSWindow* _self, NSRect frame, BOOL display) {
+				if(LNTerminalKeepWindowFrame)
+				{
+					return;
+				}
+
+				origFrame(_self, frameSel, frame, display);
+			}));
+
+			SEL setVisibleSel = NSSelectorFromString(@"setFindBarVisible:");
+			Method setVisibleMethod = class_getInstanceMethod(paneClass, setVisibleSel);
+			if(setVisibleMethod != NULL)
+			{
+				void (*orig)(id, SEL, BOOL) = (void*)method_getImplementation(setVisibleMethod);
+				method_setImplementation(setVisibleMethod, imp_implementationWithBlock(^(id _self, BOOL visible) {
+					LNTerminalFindBarChangeDepth++;
+					orig(_self, setVisibleSel, visible);
+					LNTerminalFindBarChangeDepth--;
+				}));
+			}
+
+			SEL setViewSel = NSSelectorFromString(@"setFindBarView:");
+			Method setViewMethod = class_getInstanceMethod(paneClass, setViewSel);
+			if(setViewMethod != NULL)
+			{
+				void (*orig)(id, SEL, id) = (void*)method_getImplementation(setViewMethod);
+				method_setImplementation(setViewMethod, imp_implementationWithBlock(^(id _self, id view) {
+					LNTerminalFindBarChangeDepth++;
+					orig(_self, setViewSel, view);
+					LNTerminalFindBarChangeDepth--;
+				}));
+			}
+
+			SEL heightSel = NSSelectorFromString(@"findBarViewDidChangeHeight");
+			Method heightMethod = class_getInstanceMethod(paneClass, heightSel);
+			if(heightMethod != NULL)
+			{
+				void (*orig)(id, SEL) = (void*)method_getImplementation(heightMethod);
+				method_setImplementation(heightMethod, imp_implementationWithBlock(^(id _self) {
+					LNTerminalFindBarChangeDepth++;
+					orig(_self, heightSel);
+					LNTerminalFindBarChangeDepth--;
+				}));
+			}
+		}
+	}
+
+	LNTerminalKeepTabGroupFramesDuringObjectMethod(NSClassFromString(@"TTWindowController"), NSSelectorFromString(@"newTab:"));
+	LNTerminalKeepTabGroupFramesDuringObjectMethod(windowClass, NSSelectorFromString(@"toggleTabBar:"));
+
+	{
+		SEL sel = NSSelectorFromString(@"openFolder:inNewTab:");
+		Method m = class_getInstanceMethod(NSClassFromString(@"TTApplication"), sel);
+		if(m != NULL)
+		{
+			BOOL (*orig)(id, SEL, id, BOOL) = (void*)method_getImplementation(m);
+			method_setImplementation(m, imp_implementationWithBlock(^BOOL(id _self, id folder, BOOL inNewTab) {
+				NSMapTable<NSWindowTabGroup*, NSValue*>* frames = LNTerminalTabGroupFrames();
+				BOOL rv = orig(_self, sel, folder, inNewTab);
+				LNTerminalRestoreTabGroupFrames(frames);
+
+				return rv;
+			}));
+		}
+	}
+
+	// Skip Terminal's resizing: call NSWindow's implementation, then give the remaining tab the tab group's frame.
+	{
+		SEL sel = @selector(close);
+		Method m = class_getInstanceMethod(windowClass, sel);
+		if(m != NULL && m != class_getInstanceMethod(NSWindow.class, sel))
+		{
+			void (*orig)(id, SEL) = (void*)method_getImplementation(m);
+			void (*super_imp)(id, SEL) = (void*)class_getMethodImplementation(NSWindow.class, sel);
+			method_setImplementation(m, imp_implementationWithBlock(^(NSWindow* _self) {
+				NSArray<NSWindow*>* tabbedWindows = _self.tabbedWindows;
+				if((_self.styleMask & NSWindowStyleMaskFullScreen) != 0 || tabbedWindows.count != 2)
+				{
+					orig(_self, sel);
+					return;
+				}
+
+				// An unselected tab's frame can be stale; AppKit syncs it when the tab is selected.
+				NSWindow* remainingWindow = tabbedWindows.firstObject == _self ? tabbedWindows.lastObject : tabbedWindows.firstObject;
+				NSRect frame = (_self.tabGroup.selectedWindow ?: _self).frame;
+				super_imp(_self, sel);
+				if(remainingWindow.tabbedWindows == nil && !NSEqualRects(remainingWindow.frame, frame))
+				{
+					[remainingWindow setFrame:frame display:YES];
+				}
+			}));
+		}
+	}
+}
+
 void NSMenuItemSetHiddenFromRep(NSMenu* menu)
 {
 	for(NSMenuItem* item in menu.itemArray)
@@ -381,6 +564,11 @@ static void __start(void)
 				orig(_self, sel, showAutosave, nonModalError);
 			}));
 		}
+	}
+
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
+	{
+		LNTerminalInstallKeepWindowFrame();
 	}
 
 	// Long-pressing the input source shortcut (e.g. Option-Space) shows the switcher HUD. Releasing the modifier
