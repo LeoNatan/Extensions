@@ -7,6 +7,7 @@
 
 #import "LNOverrides.h"
 #import "LNFeatureFlags.h"
+#import "LNCatalystViewDebugging.h"
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
@@ -380,6 +381,27 @@ static LNOverride* LNOverrideMakeDisableLiveActivities(void)
 	}];
 }
 
+#pragma mark AppKit view hierarchy for Mac Catalyst
+
+// Xcode only: the view debugger shows the AppKit view hierarchy of Mac Catalyst apps instead of the UIKit one
+// (LNCatalystViewDebugging.m).
+static LNOverride* LNOverrideMakeCatalystAppKitViewHierarchy(void)
+{
+	if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.dt.Xcode"])
+	{
+		return nil;
+	}
+
+	return [[LNOverride alloc] initWithTitle:@"AppKit View Hierarchy for Catalyst" defaultsKey:@"LNOverrideCatalystAppKitViewHierarchy" install:^(LNOverride* override) {
+		__weak LNOverride* weakOverride = override;
+		LNCatalystViewDebuggingInstall(^BOOL {
+			return weakOverride.isEnabled;
+		});
+	} changed:^(LNOverride* override) {
+		// Apps launched or attached to from now on pick up the change.
+	}];
+}
+
 #pragma mark -
 
 @implementation LNOverrides
@@ -410,6 +432,12 @@ static NSArray<LNOverride*>* _allOverrides;
 
 	[overrides addObject:LNOverrideMakeDisableWritingTools()];
 	[overrides addObject:LNOverrideMakeDisableLiveActivities()];
+
+	LNOverride* catalystAppKitViewHierarchy = LNOverrideMakeCatalystAppKitViewHierarchy();
+	if(catalystAppKitViewHierarchy != nil)
+	{
+		[overrides addObject:catalystAppKitViewHierarchy];
+	}
 
 	_allOverrides = [overrides copy];
 
