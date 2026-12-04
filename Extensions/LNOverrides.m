@@ -20,6 +20,13 @@
 
 @end
 
+@interface NSStatusBarButton ()
+
+- (NSStatusItem*)_statusItem;
+
+@end
+
+
 @interface LNOverride ()
 
 - (instancetype)initWithTitle:(NSString*)title defaultsKey:(NSString*)defaultsKey install:(void (^)(LNOverride* override))install changed:(void (^)(LNOverride* override))changed;
@@ -284,7 +291,7 @@ static LNOverride* LNOverrideMakeDisableWritingTools(void)
 
 #pragma mark Disable Live Activities
 
-// Two parts:
+// Two parts, plus hiding a Live Activity's status item fallback (see LNLiveActivitiesInstallFallbackStatusItemHiding()):
 // - The MenuBar/LiveActivitiesQFA feature flag, which screencaptureui, ControlCenter, MenuBarAgent and others ask
 //   through FeatureFlags.isFeatureEnabled(_:). That calls _os_feature_enabled_impl(), so interpose it and answer NO for
 //   this flag in every process. With the flag off, screencaptureui goes back to its old status item with the stop button.
@@ -372,12 +379,88 @@ __attribute__((used, section("__DATA,__interpose"))) static const struct {
 	{ (const void*)LNOverrideObserveDescriptorContentStates, (const void*)LNActivityCenterObserveDescriptorContentStates },
 };
 
+// AXVisualSupportAgent (Accessibility Services) shows its System & App Protection Override indicator as a Live Activity.
+// That Live Activity is ephemeral and drawn by the agent's own scene, and MenuBarAgent shows it even though the
+// publishers above publish nothing. So in the agent, report Live Activities as disabled: the agent then never requests
+// one, and XVSDisplayInUseMenuExtraPresenter shows the indicator as a status item instead (XVSDisplayInUseMenuExtraItem,
+// with the autonomous-control symbol). The item creates the status item, then sets itself as the button's target, so
+// hide the status item there. -_setVisible:temporary: doesn't hide a scene-backed status item, so this uses -setVisible:,
+// which AppKit saves to the agent's defaults; every new item gets its visibility set here, so that is harmless.
+// Main thread only.
+static NSHashTable<NSStatusItem*>* _liveActivityFallbackStatusItems;
+static bool _isAXVisualSupportAgent;
+
+extern bool LNActivityAuthorizationInfoAreActivitiesEnabled(void* __attribute__((swift_context)) info) LN_SWIFTCALL __asm__("_$s11ActivityKit0A17AuthorizationInfoC20areActivitiesEnabledSbvg");
+
+LN_SWIFTCALL static bool LNOverrideAreActivitiesEnabled(void* __attribute__((swift_context)) info)
+{
+	if(_isAXVisualSupportAgent && LNLiveActivitiesAreDisabled())
+	{
+		return false;
+	}
+
+	return LNActivityAuthorizationInfoAreActivitiesEnabled(info);
+}
+
+__attribute__((used, section("__DATA,__interpose"))) static const struct {
+	const void* replacement;
+	const void* replacee;
+} LNOverrideAreActivitiesEnabledInterpose = { (const void*)LNOverrideAreActivitiesEnabled, (const void*)LNActivityAuthorizationInfoAreActivitiesEnabled };
+
+static void LNLiveActivitiesUpdateFallbackStatusItem(NSStatusItem* statusItem)
+{
+	statusItem.visible = !LNLiveActivitiesAreDisabled();
+}
+
+static void LNLiveActivitiesInstallFallbackStatusItemHiding(void)
+{
+	if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.accessibility.AXVisualSupportAgent"])
+	{
+		return;
+	}
+
+	_isAXVisualSupportAgent = true;
+
+	Class menuExtraItemClass = NSClassFromString(@"_TtC20AXVisualSupportAgent28XVSDisplayInUseMenuExtraItem");
+	SEL sel = @selector(setTarget:);
+	Method m = class_getInstanceMethod(NSStatusBarButton.class, sel);
+	if(menuExtraItemClass == nil || m == NULL || ![NSStatusBarButton instancesRespondToSelector:@selector(_statusItem)])
+	{
+		return;
+	}
+
+	_liveActivityFallbackStatusItems = [NSHashTable weakObjectsHashTable];
+
+	// NSStatusBarButton inherits -setTarget: from NSControl; add an override instead of changing every control.
+	void (*orig)(id, SEL, id) = (void*)method_getImplementation(m);
+	IMP imp = imp_implementationWithBlock(^(NSStatusBarButton* _self, id target) {
+		orig(_self, sel, target);
+
+		if([target isKindOfClass:menuExtraItemClass])
+		{
+			NSStatusItem* statusItem = _self._statusItem;
+			[_liveActivityFallbackStatusItems addObject:statusItem];
+			LNLiveActivitiesUpdateFallbackStatusItem(statusItem);
+		}
+	});
+	if(!class_addMethod(NSStatusBarButton.class, sel, imp, method_getTypeEncoding(m)))
+	{
+		method_setImplementation(m, imp);
+	}
+}
+
 static LNOverride* LNOverrideMakeDisableLiveActivities(void)
 {
 	return [[LNOverride alloc] initWithTitle:@"Disable Live Activities" defaultsKey:@"LNOverrideDisableLiveActivities" install:^(LNOverride* override) {
 		atomic_store(&_liveActivitiesDisabled, override.isEnabled);
+		LNLiveActivitiesInstallFallbackStatusItemHiding();
 	} changed:^(LNOverride* override) {
 		atomic_store(&_liveActivitiesDisabled, override.isEnabled);
+
+		for(NSStatusItem* statusItem in _liveActivityFallbackStatusItems)
+		{
+			LNLiveActivitiesUpdateFallbackStatusItem(statusItem);
+		}
 	}];
 }
 
