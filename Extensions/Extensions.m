@@ -6,6 +6,7 @@
 //
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <dlfcn.h>
@@ -280,6 +281,410 @@ static void LNTerminalInstallKeepWindowFrame(void)
 			}));
 		}
 	}
+}
+
+// Golden Gate dropped the panel behind Control Center's modules and Notification Center's widgets: each one is its own
+// glass tile, floating over whatever is behind it. Put a regular glass panel behind them, right below the SwiftUI
+// hosting view that draws them.
+// SwiftUI animates both without Core Animation animations: it sets layer properties itself on every frame. So update
+// the panels on every frame too, while their windows are visible, from a pre-commit handler: after SwiftUI's updates
+// and AppKit's layout, before the frame is committed. Each window's content is a SwiftUI hosting view of a generic
+// class that only exists once instantiated, so look for the hosting view when the window is ordered in.
+// - Control Center (ControlCenterApp.ModuleWindow): the same window also shows the menu bar modules (Wi-Fi, Sound…);
+//   only Control Center itself has a BentoBackdrop layer, which SwiftUI takes out while a module's details show or
+//   hide. The modules are layers inside the view whose SwiftUI.SDFLayer renders their glass, one level down (in a
+//   view-backed group layer). The panel covers them and the header (e.g. "Screenshot recently", a glass layer of its
+//   own), padded by the spacing between modules. SwiftUI fades the modules in and out (opening, closing, showing a
+//   module's details) by fading their content, so the panel fades with the modules; most of them, as a module can
+//   appear or disappear at once (the module whose details show).
+// - Notification Center (NotificationCenterApp.NotificationCenterWindow): the widgets and notifications are layers in
+//   the HostingScrollView's document view, which slide in and out one by one. The panel spans the screen's height, from
+//   the column's left edge (less the column's right margin) to the screen's right edge, and slides with the widgets.
+@interface LNGlassPanelView : NSGlassEffectView
+
+@end
+
+@implementation LNGlassPanelView
+
+// Clicks go to whatever is behind the panel, as before it was added.
+- (NSView*)hitTest:(NSPoint)point
+{
+	return nil;
+}
+
+@end
+
+@interface CATransaction (LNGlassPanel)
+
+// phase: 1 runs the handler before the transaction commits, after layout.
++ (BOOL)addCommitHandler:(void (^)(void))block forPhase:(int)phase;
+
+@end
+
+static const void* LNGlassPanelKey = &LNGlassPanelKey;
+static const void* LNGlassPanelUpdateKey = &LNGlassPanelUpdateKey;
+static const void* LNGlassPanelShowsGridKey = &LNGlassPanelShowsGridKey;
+
+static NSHashTable<NSView*>* LNGlassPanelHostingViews;
+
+// Puts the hosting view's glass panel at frame (in the hosting view's coordinates), right below the hosting view in its
+// superview. SwiftUI manages the hosting view's subviews and sublayers, and reorders them while it animates; the
+// superview's are AppKit's. Everything SwiftUI draws stays above the panel. An empty frame removes it; a zero alpha
+// doesn't, as glass takes a few frames to show up once its view is added to a window.
+static void LNGlassPanelSet(NSView* hostingView, NSRect frame, CGFloat cornerRadius, CGFloat alpha)
+{
+	LNGlassPanelView* panel = objc_getAssociatedObject(hostingView, LNGlassPanelKey);
+	NSView* superview = hostingView.superview;
+	if(superview == nil || NSIsEmptyRect(frame))
+	{
+		[panel removeFromSuperview];
+		return;
+	}
+
+	if(panel == nil)
+	{
+		panel = [LNGlassPanelView new];
+		panel.style = NSGlassEffectViewStyleRegular;
+		objc_setAssociatedObject(hostingView, LNGlassPanelKey, panel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+
+	panel.cornerRadius = cornerRadius;
+	panel.alphaValue = alpha;
+	frame = [superview convertRect:frame fromView:hostingView];
+	if(!NSEqualRects(panel.frame, frame))
+	{
+		panel.frame = frame;
+	}
+
+	NSArray<NSView*>* subviews = superview.subviews;
+	NSUInteger index = [subviews indexOfObjectIdenticalTo:hostingView];
+	if(index == 0 || subviews[index - 1] != panel)
+	{
+		[superview addSubview:panel positioned:NSWindowBelow relativeTo:hostingView];
+	}
+}
+
+static __kindof NSView* LNGlassPanelFindView(NSView* root, BOOL (^predicate)(NSView* view))
+{
+	NSMutableArray<NSView*>* queue = [NSMutableArray arrayWithObject:root];
+	while(queue.count > 0)
+	{
+		NSView* view = queue.firstObject;
+		[queue removeObjectAtIndex:0];
+		if(predicate(view))
+		{
+			return view;
+		}
+
+		[queue addObjectsFromArray:view.subviews];
+	}
+
+	return nil;
+}
+
+static BOOL LNGlassPanelLayerHasSublayerOfClass(CALayer* layer, Class cls)
+{
+	for(CALayer* sublayer in layer.sublayers)
+	{
+		if([sublayer isKindOfClass:cls])
+		{
+			return YES;
+		}
+	}
+
+	return NO;
+}
+
+// Modules are 12 pt apart.
+static const CGFloat LNControlCenterModuleSpacing = 12.0;
+static const CGFloat LNControlCenterPanelCornerRadius = 15.0;
+
+static void LNControlCenterUpdateGlassPanel(NSView* hostingView)
+{
+	Class sdfLayerClass = NSClassFromString(@"SwiftUI.SDFLayer");
+
+	CALayer* backdrop = nil;
+	for(CALayer* layer in hostingView.layer.sublayers)
+	{
+		if([NSStringFromClass(layer.class) containsString:@"BentoBackdrop"])
+		{
+			backdrop = layer;
+			break;
+		}
+	}
+
+	// SwiftUI takes the BentoBackdrop layer out while a module's details show or hide, so remember that the window shows
+	// the grid until it is ordered out.
+	if(backdrop != nil)
+	{
+		objc_setAssociatedObject(hostingView, LNGlassPanelShowsGridKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+
+	BOOL showsGrid = [objc_getAssociatedObject(hostingView, LNGlassPanelShowsGridKey) boolValue];
+
+	// The grid's glass view: the one with the most modules. The details of a module have glass views of their own, and
+	// while they show or hide, SwiftUI puts the grid's in a container of its own.
+	__block NSView* glassView = nil;
+	__block NSUInteger glassViewModuleCount = 0;
+	if(showsGrid)
+	{
+		LNGlassPanelFindView(hostingView, ^BOOL(NSView* view) {
+			if(![view.layer isKindOfClass:sdfLayerClass])
+			{
+				return NO;
+			}
+
+			NSUInteger moduleCount = 0;
+			for(CALayer* group in view.layer.sublayers)
+			{
+				if([group.delegate isKindOfClass:NSView.class])
+				{
+					moduleCount += group.sublayers.count;
+				}
+			}
+
+			if(moduleCount > glassViewModuleCount)
+			{
+				glassView = view;
+				glassViewModuleCount = moduleCount;
+			}
+
+			return NO;
+		});
+	}
+
+	if(glassView == nil)
+	{
+		LNGlassPanelSet(hostingView, NSZeroRect, 0.0, 0.0);
+		return;
+	}
+
+	// A backing layer's coordinates are its view's. Converting includes the modules' and their container's transforms,
+	// which SwiftUI scales while opening and closing.
+	NSRect modules = NSZeroRect;
+	NSMutableArray<NSNumber*>* visibilities = [NSMutableArray new];
+	for(CALayer* group in glassView.layer.sublayers)
+	{
+		// The SDF layer's own sublayers aren't views' layers.
+		if(![group.delegate isKindOfClass:NSView.class])
+		{
+			continue;
+		}
+
+		for(CALayer* module in group.sublayers)
+		{
+			if(module.isHidden || CGRectIsEmpty(module.bounds))
+			{
+				continue;
+			}
+
+			modules = NSUnionRect(modules, [module convertRect:module.bounds toLayer:hostingView.layer]);
+
+			// How visible the module is: its most opaque content.
+			CGFloat visible = module.opacity;
+			CGFloat content = 0.0;
+			BOOL hasContent = NO;
+			for(CALayer* sublayer in module.sublayers)
+			{
+				if(!sublayer.isHidden)
+				{
+					hasContent = YES;
+					content = MAX(content, sublayer.opacity);
+				}
+			}
+
+			if(hasContent)
+			{
+				visible *= content;
+			}
+
+			[visibilities addObject:@(visible)];
+		}
+	}
+
+	if(visibilities.count == 0)
+	{
+		LNGlassPanelSet(hostingView, NSZeroRect, 0.0, 0.0);
+		return;
+	}
+
+	[visibilities sortUsingSelector:@selector(compare:)];
+	CGFloat alpha = visibilities[visibilities.count / 2].doubleValue;
+
+	// The header: glass of its own, in the hosting view's layer.
+	for(CALayer* layer in hostingView.layer.sublayers)
+	{
+		if(![layer.delegate isKindOfClass:NSView.class] && !layer.isHidden && layer.opacity > 0.0 && LNGlassPanelLayerHasSublayerOfClass(layer, sdfLayerClass))
+		{
+			modules = NSUnionRect(modules, [layer convertRect:layer.bounds toLayer:hostingView.layer]);
+		}
+	}
+
+	NSRect frame = NSInsetRect(modules, -LNControlCenterModuleSpacing, -LNControlCenterModuleSpacing);
+	LNGlassPanelSet(hostingView, frame, LNControlCenterPanelCornerRadius, alpha);
+}
+
+static void LNNotificationCenterUpdateGlassPanel(NSView* hostingView);
+// Notification Center's column slides in Core Animation's frame update, not in a run loop iteration, so the pre-commit
+// handler doesn't see it. The column's items move together, so follow one of them: when SwiftUI moves it, update the
+// panel, in the same frame. (Giving the item a subclass instead makes SwiftUI replace it.)
+static __unsafe_unretained CALayer* LNNotificationCenterTrackedLayer;
+static __weak NSView* LNNotificationCenterTrackingHostingView;
+// The column's margin from the screen's right edge, which the panel keeps on the column's left.
+static const CGFloat LNNotificationCenterColumnMargin = 16.0;
+
+static void LNNotificationCenterInstallTracking(void)
+{
+	SEL sel = @selector(setPosition:);
+	Method m = class_getInstanceMethod(CALayer.class, sel);
+	void (*orig)(id, SEL, CGPoint) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^(CALayer* _self, CGPoint position) {
+		BOOL moved = _self == LNNotificationCenterTrackedLayer && !CGPointEqualToPoint(position, _self.position);
+		orig(_self, sel, position);
+
+		if(moved)
+		{
+			NSView* hostingView = LNNotificationCenterTrackingHostingView;
+			if(hostingView.window.isVisible)
+			{
+				LNNotificationCenterUpdateGlassPanel(hostingView);
+			}
+		}
+	}));
+}
+
+static void LNNotificationCenterUpdateGlassPanel(NSView* hostingView)
+{
+	Class scrollViewClass = NSClassFromString(@"SwiftUI.HostingScrollView");
+	NSScrollView* scrollView = LNGlassPanelFindView(hostingView, ^BOOL(NSView* view) {
+		return [view isKindOfClass:scrollViewClass];
+	});
+	NSView* documentView = scrollView.documentView;
+
+	// The hosting view's subview that holds the scroll view is as tall as the screen.
+	NSView* container = scrollView;
+	while(container.superview != nil && container.superview != hostingView)
+	{
+		container = container.superview;
+	}
+
+	if(documentView == nil || container.superview != hostingView)
+	{
+		LNGlassPanelSet(hostingView, NSZeroRect, 0.0, 0.0);
+		return;
+	}
+
+	// The glass of the widgets and notifications, which slide together. Other layers (containers, headers) don't all
+	// move with them.
+	Class sdfLayerClass = NSClassFromString(@"SwiftUI.SDFLayer");
+	NSMutableArray<NSNumber*>* lefts = [NSMutableArray new];
+	NSMutableArray<CALayer*>* items = [NSMutableArray new];
+	for(NSView* group in documentView.subviews)
+	{
+		for(CALayer* layer in group.layer.sublayers)
+		{
+			if(![layer isKindOfClass:sdfLayerClass] || layer.isHidden || CGRectGetWidth(layer.bounds) < 100.0)
+			{
+				continue;
+			}
+
+			[lefts addObject:@(NSMinX([layer convertRect:layer.bounds toLayer:documentView.layer]))];
+			[items addObject:layer];
+		}
+	}
+
+	if(items.count == 0)
+	{
+		LNGlassPanelSet(hostingView, NSZeroRect, 0.0, 0.0);
+		return;
+	}
+
+	// Follow the one where most of them are, as one may move on its own (a notification being dismissed).
+	NSArray<NSNumber*>* sortedLefts = [lefts sortedArrayUsingSelector:@selector(compare:)];
+	NSUInteger trackedIndex = [lefts indexOfObject:sortedLefts[sortedLefts.count / 2]];
+	LNNotificationCenterTrackedLayer = items[trackedIndex];
+	LNNotificationCenterTrackingHostingView = hostingView;
+	CGFloat columnLeft = lefts[trackedIndex].doubleValue - LNNotificationCenterColumnMargin;
+
+	NSRect frame = [hostingView convertRect:container.bounds fromView:container];
+	CGFloat left = [hostingView convertPoint:NSMakePoint(columnLeft, 0.0) fromView:documentView].x;
+	frame.size.width = NSMaxX(frame) - left;
+	frame.origin.x = left;
+	LNGlassPanelSet(hostingView, frame, 0.0, 1.0);
+}
+
+static void LNGlassPanelUpdateVisible(void)
+{
+	for(NSView* hostingView in LNGlassPanelHostingViews.allObjects)
+	{
+		if(!hostingView.window.isVisible)
+		{
+			continue;
+		}
+
+		void (*update)(NSView*) = [objc_getAssociatedObject(hostingView, LNGlassPanelUpdateKey) pointerValue];
+		update(hostingView);
+	}
+}
+
+static void LNGlassPanelInstall(Class windowClass, void (*update)(NSView* hostingView))
+{
+	SEL sel = @selector(orderWindow:relativeTo:);
+	Method m = class_getInstanceMethod(windowClass, sel);
+	if(m == NULL || ![CATransaction respondsToSelector:@selector(addCommitHandler:forPhase:)])
+	{
+		return;
+	}
+
+	LNGlassPanelHostingViews = [NSHashTable weakObjectsHashTable];
+
+	void (*orig)(id, SEL, NSWindowOrderingMode, NSInteger) = (void*)method_getImplementation(m);
+	id block = ^(NSWindow* _self, NSWindowOrderingMode place, NSInteger otherWindowNumber) {
+		orig(_self, sel, place, otherWindowNumber);
+		if(place == NSWindowOut)
+		{
+			for(NSView* hostingView in LNGlassPanelHostingViews.allObjects)
+			{
+				if(hostingView.window == _self)
+				{
+					objc_setAssociatedObject(hostingView, LNGlassPanelShowsGridKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+				}
+			}
+
+			return;
+		}
+
+		NSView* hostingView = LNGlassPanelFindView(_self.contentView, ^BOOL(NSView* view) {
+			return [NSStringFromClass(view.class) hasPrefix:@"_TtGC7SwiftUI13NSHostingView"];
+		});
+		if(hostingView != nil && ![LNGlassPanelHostingViews containsObject:hostingView])
+		{
+			objc_setAssociatedObject(hostingView, LNGlassPanelUpdateKey, [NSValue valueWithPointer:update], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+			[LNGlassPanelHostingViews addObject:hostingView];
+		}
+	};
+	if(!class_addMethod(windowClass, sel, imp_implementationWithBlock(block), method_getTypeEncoding(m)))
+	{
+		method_setImplementation(m, imp_implementationWithBlock(block));
+	}
+
+	// Just before Core Animation's own observer commits the run loop iteration's transaction (order 2000000), add the
+	// handler to it, while a panel's window is visible.
+	CFRunLoopObserverRef observer = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopBeforeWaiting, YES, 1999999, ^(CFRunLoopObserverRef observer, CFRunLoopActivity activity) {
+		for(NSView* hostingView in LNGlassPanelHostingViews.allObjects)
+		{
+			if(hostingView.window.isVisible)
+			{
+				[CATransaction addCommitHandler:^{
+					LNGlassPanelUpdateVisible();
+				} forPhase:1];
+
+				return;
+			}
+		}
+	});
+	CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+	CFRelease(observer);
 }
 
 void NSMenuItemSetHiddenFromRep(NSMenu* menu)
@@ -569,6 +974,18 @@ static void __start(void)
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
 	{
 		LNTerminalInstallKeepWindowFrame();
+	}
+
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"])
+	{
+		LNGlassPanelInstall(NSClassFromString(@"ControlCenterApp.ModuleWindow"), LNControlCenterUpdateGlassPanel);
+	}
+
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.notificationcenterui"])
+	{
+
+		LNGlassPanelInstall(NSClassFromString(@"NotificationCenterApp.NotificationCenterWindow"), LNNotificationCenterUpdateGlassPanel);
+		LNNotificationCenterInstallTracking();
 	}
 
 	// Long-pressing the input source shortcut (e.g. Option-Space) shows the switcher HUD. Releasing the modifier
