@@ -6,3 +6,4 @@ launchctl unsetenv DYLD_INSERT_LIBRARIES
 cp build/Debug/Extensions.framework/Versions/A/Extensions /Users/lnatan/Extensions.new
 mv -f /Users/lnatan/Extensions.new /Users/lnatan/Extensions
 launchctl setenv DYLD_INSERT_LIBRARIES /Users/lnatan/Extensions
+for j in com.apple.MenuBarAgent com.apple.controlcenter com.apple.notificationcenterui.agent com.apple.Finder com.apple.Dock.agent com.apple.SystemUIServer.agent ; do /bin/launchctl kickstart -k gui/$(id -u)/$j; done
