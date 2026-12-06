@@ -7,6 +7,7 @@
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <IOSurface/IOSurface.h>
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <dlfcn.h>
@@ -687,6 +688,356 @@ static void LNGlassPanelInstall(Class windowClass, void (*update)(NSView* hostin
 	CFRelease(observer);
 }
 
+// Window screenshots (Command-Shift-4, then Space) capture the chosen window on its own, with ScreenCaptureKit. Glass
+// samples the windows behind it, and with none in the capture it samples transparent black. Its tint over black is
+// opaque, so light glass comes out flat dark gray. A stream configuration's background color is rendered behind the
+// window, and glass samples it, so capture the window again over white. Then take the white out wherever it shows
+// through: transparent areas and shadows come out as in the screenshot, and light glass as it looks over white. Dark
+// glass looks the same over black as in the screenshot, so leave it as captured.
+//
+// With HDR screenshots on, the screenshot is half float, and screencapture saves it from its surface rather than its
+// image, so capture over white in the HDR range too (an SDR capture is 8-bit, whatever its pixel format), and write the
+// composite into the surface as well.
+//
+// ScreenCaptureKit is only loaded in the processes that link it, so reach it through the runtime.
+@protocol LNScreenshotConfiguration <NSObject>
+
+@property (readonly) BOOL showsCursor;
+@property (readonly) BOOL ignoreShadows;
+@property (readonly) BOOL ignoreClipping;
+@property (readonly) BOOL includeChildWindows;
+
+@end
+
+@protocol LNStreamConfiguration <NSObject>
+
+@property size_t width;
+@property size_t height;
+@property BOOL showsCursor;
+@property BOOL ignoreShadowsSingleWindow;
+@property BOOL ignoreGlobalClipSingleWindow;
+@property BOOL includeChildWindows;
+@property NSInteger captureResolution;
+@property NSInteger captureDynamicRange;
+@property CGColorRef backgroundColor;
+
+@end
+
+@protocol LNScreenshotOutput <NSObject>
+
+@property CGImageRef sdrImage;
+@property (readonly) IOSurfaceRef sdrSurface;
+@property CGImageRef hdrImage;
+@property (readonly) IOSurfaceRef hdrSurface;
+
+@end
+
+@protocol LNScreenshotManager <NSObject>
+
++ (void)captureImageWithFilter:(id)filter configuration:(id)configuration completionHandler:(void (^)(CGImageRef image, NSError* error))completionHandler;
+
+@end
+
+// Where the screenshot is fully transparent, backed must be white: otherwise the two captures don't line up. Where the
+// screenshot is opaque but backed is clearly brighter, glass sampled the white: measure how bright that glass is in the
+// screenshot, over black.
+#define LN_SCREENSHOT_MEASURE(T, LIMIT) \
+	for(size_t y = 0; y < height; y++) \
+	{ \
+		const T* s = (const T*)(screenshotBytes + y * screenshotBytesPerRow); \
+		const T* b = (const T*)(backedBytes + y * backedBytesPerRow); \
+		for(size_t x = 0; x < width * 4; x += 4) \
+		{ \
+			double alpha = s[x + 3]; \
+			if(alpha <= 0) \
+			{ \
+				transparent++; \
+				if(b[x] < LIMIT - LIMIT / 16 || b[x + 1] < LIMIT - LIMIT / 16 || b[x + 2] < LIMIT - LIMIT / 16) \
+				{ \
+					mismatched++; \
+				} \
+			} \
+			else if(alpha >= LIMIT) \
+			{ \
+				double screenshotSum = (double)s[x] + s[x + 1] + s[x + 2]; \
+				double backedSum = (double)b[x] + b[x + 1] + b[x + 2]; \
+				if(backedSum - screenshotSum > 3 * (LIMIT / 8)) \
+				{ \
+					glass++; \
+					glassBrightness += screenshotSum / (3.0 * LIMIT); \
+				} \
+			} \
+		} \
+	}
+
+// backed has white behind every pixel of screenshot, so where the screenshot is partly transparent, backed holds
+// max - alpha on top of what is in front of it. Take it out, and keep the screenshot's alpha.
+#define LN_SCREENSHOT_COMPOSITE(T, LIMIT, ROUNDING) \
+	for(size_t y = 0; y < height; y++) \
+	{ \
+		T* s = (T*)(screenshotBytes + y * screenshotBytesPerRow); \
+		const T* b = (const T*)(backedBytes + y * backedBytesPerRow); \
+		for(size_t x = 0; x < width * 4; x += 4) \
+		{ \
+			double alpha = s[x + 3]; \
+			if(alpha <= 0) \
+			{ \
+				continue; \
+			} \
+			for(size_t c = 0; c < 3; c++) \
+			{ \
+				/* Within rounding of the screenshot, nothing showed through: keep it as captured. */ \
+				double value = MAX(0, MIN((double)b[x + c] - (LIMIT - alpha), alpha)); \
+				if(fabs(value - (double)s[x + c]) > (double)LIMIT / 64) \
+				{ \
+					s[x + c] = (T)(value + ROUNDING); \
+				} \
+			} \
+		} \
+	}
+
+// Glass with nothing behind it comes out near black in the dark appearance (about 8% brightness), the same as over
+// black, and flat gray in the light appearance (about 55%). The window's appearance is what matters, and it can differ
+// from the system's, so tell from the screenshot: leave dark glass as captured, and composite light glass over white.
+static const double LNScreenshotDarkGlassBrightness = 0.3;
+
+// With decide, composite only if the screenshot has light glass; without it, whenever the captures line up.
+static CGImageRef LNScreenshotCreateCompositeImage(CGImageRef screenshot, CGImageRef backed, BOOL decide)
+{
+	size_t width = CGImageGetWidth(screenshot);
+	size_t height = CGImageGetHeight(screenshot);
+	if(CGImageGetWidth(backed) != width || CGImageGetHeight(backed) != height)
+	{
+		return NULL;
+	}
+
+	CGColorSpaceRef colorSpace = CGImageGetColorSpace(screenshot);
+	if(colorSpace == NULL || CGColorSpaceGetModel(colorSpace) != kCGColorSpaceModelRGB)
+	{
+		return NULL;
+	}
+
+	// Half float and other floating-point screenshots work in single precision, deeper integer ones in 16 bits.
+	BOOL floating = (CGImageGetBitmapInfo(screenshot) & kCGBitmapFloatComponents) != 0;
+	BOOL deep = !floating && CGImageGetBitsPerComponent(screenshot) > 8;
+	size_t bitsPerComponent = floating ? 32 : deep ? 16 : 8;
+	CGBitmapInfo bitmapInfo = kCGImageAlphaPremultipliedLast | (floating ? kCGBitmapFloatComponents | kCGBitmapByteOrder32Host : deep ? kCGBitmapByteOrder16Host : kCGBitmapByteOrderDefault);
+	CGContextRef screenshotContext = CGBitmapContextCreate(NULL, width, height, bitsPerComponent, 0, colorSpace, bitmapInfo);
+	CGContextRef backedContext = CGBitmapContextCreate(NULL, width, height, bitsPerComponent, 0, colorSpace, bitmapInfo);
+	CGImageRef composite = NULL;
+
+	if(screenshotContext != NULL && backedContext != NULL)
+	{
+		CGRect bounds = CGRectMake(0, 0, width, height);
+		CGContextSetBlendMode(screenshotContext, kCGBlendModeCopy);
+		CGContextDrawImage(screenshotContext, bounds, screenshot);
+		CGContextSetBlendMode(backedContext, kCGBlendModeCopy);
+		CGContextDrawImage(backedContext, bounds, backed);
+
+		uint8_t* screenshotBytes = CGBitmapContextGetData(screenshotContext);
+		const uint8_t* backedBytes = CGBitmapContextGetData(backedContext);
+		size_t screenshotBytesPerRow = CGBitmapContextGetBytesPerRow(screenshotContext);
+		size_t backedBytesPerRow = CGBitmapContextGetBytesPerRow(backedContext);
+		size_t transparent = 0;
+		size_t mismatched = 0;
+		size_t glass = 0;
+		double glassBrightness = 0.0;
+
+		if(floating)
+		{
+			LN_SCREENSHOT_MEASURE(float, 1.0)
+		}
+		else if(deep)
+		{
+			LN_SCREENSHOT_MEASURE(uint16_t, UINT16_MAX)
+		}
+		else
+		{
+			LN_SCREENSHOT_MEASURE(uint8_t, UINT8_MAX)
+		}
+
+		if(mismatched > transparent / 100)
+		{
+			os_log_error(OS_LOG_DEFAULT, "Extensions: window screenshot captures don't line up (%zu of %zu transparent pixels)", mismatched, transparent);
+		}
+		else if(!decide || (glass > 0 && glassBrightness / glass >= LNScreenshotDarkGlassBrightness))
+		{
+			if(floating)
+			{
+				LN_SCREENSHOT_COMPOSITE(float, 1.0, 0.0)
+			}
+			else if(deep)
+			{
+				LN_SCREENSHOT_COMPOSITE(uint16_t, UINT16_MAX, 0.5)
+			}
+			else
+			{
+				LN_SCREENSHOT_COMPOSITE(uint8_t, UINT8_MAX, 0.5)
+			}
+
+			composite = CGBitmapContextCreateImage(screenshotContext);
+		}
+	}
+
+	CGContextRelease(screenshotContext);
+	CGContextRelease(backedContext);
+
+	return composite;
+}
+
+#undef LN_SCREENSHOT_MEASURE
+#undef LN_SCREENSHOT_COMPOSITE
+
+// Draw image over the contents of the screenshot's surface, in the formats screencapture gets: half float RGBA with HDR
+// screenshots on, BGRA otherwise.
+static void LNScreenshotWriteSurface(IOSurfaceRef surface, CGImageRef image, CGColorSpaceRef colorSpace)
+{
+	size_t width = IOSurfaceGetWidth(surface);
+	size_t height = IOSurfaceGetHeight(surface);
+	if(width != CGImageGetWidth(image) || height != CGImageGetHeight(image))
+	{
+		return;
+	}
+
+	size_t bitsPerComponent;
+	CGBitmapInfo bitmapInfo;
+	switch(IOSurfaceGetPixelFormat(surface))
+	{
+		case 'RGhA':
+			bitsPerComponent = 16;
+			bitmapInfo = (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder16Little;
+			break;
+		case 'BGRA':
+			bitsPerComponent = 8;
+			bitmapInfo = (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
+			break;
+		default:
+			return;
+	}
+
+	if(IOSurfaceLock(surface, 0, NULL) != kIOReturnSuccess)
+	{
+		return;
+	}
+
+	CGContextRef context = CGBitmapContextCreate(IOSurfaceGetBaseAddress(surface), width, height, bitsPerComponent, IOSurfaceGetBytesPerRow(surface), colorSpace, bitmapInfo);
+	if(context != NULL)
+	{
+		CGContextSetBlendMode(context, kCGBlendModeCopy);
+		CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+		CGContextRelease(context);
+	}
+
+	IOSurfaceUnlock(surface, 0, NULL);
+}
+
+static void (^LNScreenshotCompletionHandler(id filter, id<LNScreenshotConfiguration> configuration, void (^completionHandler)(id, NSError*)))(id, NSError*)
+{
+	Class streamConfigurationClass = NSClassFromString(@"SCStreamConfiguration");
+	Class<LNScreenshotManager> manager = (Class<LNScreenshotManager>)NSClassFromString(@"SCScreenshotManager");
+	if(completionHandler == nil || streamConfigurationClass == nil || ![(id)manager respondsToSelector:@selector(captureImageWithFilter:configuration:completionHandler:)] ||
+	   ![filter respondsToSelector:NSSelectorFromString(@"individualWindow")] || [filter valueForKey:@"individualWindow"] == nil)
+	{
+		return completionHandler;
+	}
+
+	return ^(id<LNScreenshotOutput> output, NSError* error) {
+		CGImageRef screenshot = [output respondsToSelector:@selector(sdrImage)] ? output.sdrImage : NULL;
+		if(error != nil || screenshot == NULL)
+		{
+			completionHandler(output, error);
+			return;
+		}
+
+		id<LNStreamConfiguration> streamConfiguration = [streamConfigurationClass new];
+		streamConfiguration.width = CGImageGetWidth(screenshot);
+		streamConfiguration.height = CGImageGetHeight(screenshot);
+		streamConfiguration.captureResolution = 1; // SCCaptureResolutionBest
+		if([configuration respondsToSelector:@selector(ignoreShadows)])
+		{
+			streamConfiguration.showsCursor = configuration.showsCursor;
+			streamConfiguration.ignoreShadowsSingleWindow = configuration.ignoreShadows;
+			streamConfiguration.ignoreGlobalClipSingleWindow = configuration.ignoreClipping;
+			streamConfiguration.includeChildWindows = configuration.includeChildWindows;
+		}
+		streamConfiguration.backgroundColor = CGColorGetConstantColor(kCGColorWhite);
+		if((CGImageGetBitmapInfo(screenshot) & kCGBitmapFloatComponents) != 0 && [(id)streamConfiguration respondsToSelector:@selector(setCaptureDynamicRange:)])
+		{
+			streamConfiguration.captureDynamicRange = 1; // SCCaptureDynamicRangeHDRLocalDisplay
+		}
+
+		// With HDR screenshots on, there is often an HDR image too, in the same format, and screencapture may save it
+		// instead. Decide from the SDR image, and composite both.
+		CGImageRef hdrScreenshot = [output respondsToSelector:@selector(hdrImage)] && [output respondsToSelector:@selector(setHdrImage:)] ? output.hdrImage : NULL;
+
+		CGImageRetain(screenshot);
+		CGImageRetain(hdrScreenshot);
+		[manager captureImageWithFilter:filter configuration:streamConfiguration completionHandler:^(CGImageRef backed, NSError* backedError) {
+			CGImageRef composite = backed != NULL ? LNScreenshotCreateCompositeImage(screenshot, backed, YES) : NULL;
+			if(composite != NULL)
+			{
+				if([output respondsToSelector:@selector(sdrSurface)] && output.sdrSurface != NULL)
+				{
+					LNScreenshotWriteSurface(output.sdrSurface, composite, CGImageGetColorSpace(screenshot));
+				}
+				if([output respondsToSelector:@selector(setSdrImage:)])
+				{
+					output.sdrImage = composite;
+				}
+				CGImageRelease(composite);
+
+				CGImageRef hdrComposite = hdrScreenshot != NULL ? LNScreenshotCreateCompositeImage(hdrScreenshot, backed, NO) : NULL;
+				if(hdrComposite != NULL)
+				{
+					if([output respondsToSelector:@selector(hdrSurface)] && output.hdrSurface != NULL)
+					{
+						LNScreenshotWriteSurface(output.hdrSurface, hdrComposite, CGImageGetColorSpace(hdrScreenshot));
+					}
+					output.hdrImage = hdrComposite;
+					CGImageRelease(hdrComposite);
+				}
+			}
+			CGImageRelease(screenshot);
+			CGImageRelease(hdrScreenshot);
+
+			completionHandler(output, error);
+		}];
+	};
+}
+
+static void LNScreenshotInstall(void)
+{
+	Class metaclass = object_getClass(NSClassFromString(@"SCScreenshotManager"));
+	if(metaclass == nil)
+	{
+		return;
+	}
+
+	{
+		SEL sel = NSSelectorFromString(@"captureScreenshotWithFilter:configuration:completionHandler:");
+		Method m = class_getInstanceMethod(metaclass, sel);
+		if(m != NULL)
+		{
+			void (*orig)(id, SEL, id, id, id) = (void*)method_getImplementation(m);
+			method_setImplementation(m, imp_implementationWithBlock(^(id _self, id filter, id configuration, void (^completionHandler)(id, NSError*)) {
+				orig(_self, sel, filter, configuration, LNScreenshotCompletionHandler(filter, configuration, completionHandler));
+			}));
+		}
+	}
+
+	{
+		SEL sel = NSSelectorFromString(@"captureScreenshotWithRect:contentFilter:configuration:completionHandler:");
+		Method m = class_getInstanceMethod(metaclass, sel);
+		if(m != NULL)
+		{
+			void (*orig)(id, SEL, CGRect, id, id, id) = (void*)method_getImplementation(m);
+			method_setImplementation(m, imp_implementationWithBlock(^(id _self, CGRect rect, id filter, id configuration, void (^completionHandler)(id, NSError*)) {
+				orig(_self, sel, rect, filter, configuration, LNScreenshotCompletionHandler(filter, configuration, completionHandler));
+			}));
+		}
+	}
+}
+
 void NSMenuItemSetHiddenFromRep(NSMenu* menu)
 {
 	for(NSMenuItem* item in menu.itemArray)
@@ -974,6 +1325,11 @@ static void __start(void)
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
 	{
 		LNTerminalInstallKeepWindowFrame();
+	}
+
+	if([NSProcessInfo.processInfo.processName isEqualToString:@"screencapture"])
+	{
+		LNScreenshotInstall();
 	}
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"])
