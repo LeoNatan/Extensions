@@ -1061,6 +1061,39 @@ static const void* LNFinderSidebarItemKey = &LNFinderSidebarItemKey;
 
 @end
 
+// The sidebar shows outline symbols, but folder customizations often pick filled ones. SFSymbols maps each outline
+// symbol to its filled variant (kCoreGlyphsNoFillToFill, and kCoreGlyphsPrivateNoFillToFill for private symbols); no
+// filled name comes from two outline names, so the inverted maps give the outline symbol. The fill is not always a
+// suffix (folder.badge.gearshape -> folder.fill.badge.gearshape), so the name cannot just be trimmed.
+static NSString* LNUnfilledSymbolName(NSString* symbolName)
+{
+	static NSDictionary<NSString*, NSString*>* fillToNoFill;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		NSMutableDictionary<NSString*, NSString*>* inverted = [NSMutableDictionary new];
+		void* handle = dlopen("/System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols", RTLD_NOW | RTLD_NOLOAD);
+		if(handle == NULL)
+		{
+			handle = dlopen("/System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols", RTLD_NOW);
+		}
+		for(NSString* mapName in @[@"kCoreGlyphsNoFillToFill", @"kCoreGlyphsPrivateNoFillToFill"])
+		{
+			void* address = handle != NULL ? dlsym(handle, mapName.UTF8String) : NULL;
+			NSDictionary<NSString*, NSString*>* map = address != NULL ? (__bridge NSDictionary*)*(void**)address : nil;
+			if(![map isKindOfClass:NSDictionary.class])
+			{
+				continue;
+			}
+			[map enumerateKeysAndObjectsUsingBlock:^(NSString* noFill, NSString* fill, BOOL* stop) {
+				inverted[fill] = noFill;
+			}];
+		}
+		fillToNoFill = inverted;
+	});
+
+	return fillToNoFill[symbolName] ?: symbolName;
+}
+
 static NSImage* LNFinderSidebarCustomFolderImage(NSImage* image, id<LNFinderSidebarItem> item)
 {
 	// Only where Finder shows a plain folder: special folders, volumes and others keep their own symbol.
@@ -1084,16 +1117,24 @@ static NSImage* LNFinderSidebarCustomFolderImage(NSImage* image, id<LNFinderSide
 		return image;
 	}
 
-	NSImage* symbolImage = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:image.accessibilityDescription];
+	NSImage* symbolImage = [NSImage imageWithSystemSymbolName:LNUnfilledSymbolName(symbolName) accessibilityDescription:image.accessibilityDescription];
+	if(symbolImage == nil)
+	{
+		symbolImage = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:image.accessibilityDescription];
+	}
 	if(symbolImage == nil)
 	{
 		return image;
 	}
 
+	// Some symbols (tv, display) default to hierarchical rendering, which shades their inner layer and makes the outline
+	// look half filled; the sidebar's configuration names no rendering mode, so ask for monochrome on top of it.
+	NSImageSymbolConfiguration* configuration = NSImageSymbolConfiguration.configurationPreferringMonochrome;
 	if(image.symbolConfiguration != nil)
 	{
-		symbolImage = [symbolImage imageWithSymbolConfiguration:image.symbolConfiguration];
+		configuration = [image.symbolConfiguration configurationByApplyingConfiguration:configuration];
 	}
+	symbolImage = [symbolImage imageWithSymbolConfiguration:configuration];
 	symbolImage.template = image.isTemplate;
 
 	return symbolImage;
