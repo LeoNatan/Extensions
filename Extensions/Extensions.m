@@ -22,6 +22,7 @@
 @interface NSImage ()
 
 - (BOOL)_isSymbolImage;
+- (NSString*)_symbolName;
 
 @end
 
@@ -1038,6 +1039,135 @@ static void LNScreenshotInstall(void)
 	}
 }
 
+// A folder's icon can be customized with a symbol (Get Info, or Finder's folder customization), stored in its
+// com.apple.icon.folder#S extended attribute and read through the _NSURLIconSymbolNameKey resource key. IconServices
+// draws it on the folder's icon, but Finder's sidebar shows the symbol of the folder's type (ISIcon.symbol), which
+// ignores the customization: every ordinary folder shows "folder". Show the folder's own symbol instead.
+// -[TSidebarItemCell image] calls the icon getter Finder gave the cell, and -updateNameAndIcon sets the result on the
+// cell's image view; the cell has no object for its node (a C++ TFENode), so remember the sidebar item the outline
+// view's delegate returns the cell for. Sidebar items are proxies: their previewItemURL is a file reference URL to the
+// folder, or an x-applefinder-vnode: URL for virtual items (Network, Trash, tags).
+static const void* LNFinderSidebarItemKey = &LNFinderSidebarItemKey;
+
+@protocol LNFinderSidebarItemCell <NSObject>
+
+- (void)updateNameAndIcon;
+
+@end
+
+@protocol LNFinderSidebarItem <NSObject>
+
+@property (readonly) NSURL* previewItemURL;
+
+@end
+
+static NSImage* LNFinderSidebarCustomFolderImage(NSImage* image, id<LNFinderSidebarItem> item)
+{
+	// Only where Finder shows a plain folder: special folders, volumes and others keep their own symbol.
+	if(![image respondsToSelector:@selector(_symbolName)] || !image._isSymbolImage || ![image._symbolName isEqualToString:@"folder"] ||
+	   ![item respondsToSelector:@selector(previewItemURL)])
+	{
+		return image;
+	}
+
+	NSURL* url = item.previewItemURL;
+	if(!url.isFileURL)
+	{
+		return image;
+	}
+
+	// The same URL object can come back for each update; read the attribute as it is now.
+	[url removeCachedResourceValueForKey:@"_NSURLIconSymbolNameKey"];
+	NSString* symbolName = nil;
+	if(![url getResourceValue:&symbolName forKey:@"_NSURLIconSymbolNameKey" error:NULL] || ![symbolName isKindOfClass:NSString.class] || symbolName.length == 0)
+	{
+		return image;
+	}
+
+	NSImage* symbolImage = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:image.accessibilityDescription];
+	if(symbolImage == nil)
+	{
+		return image;
+	}
+
+	if(image.symbolConfiguration != nil)
+	{
+		symbolImage = [symbolImage imageWithSymbolConfiguration:image.symbolConfiguration];
+	}
+	symbolImage.template = image.isTemplate;
+
+	return symbolImage;
+}
+
+static void LNFinderSidebarInstallCustomFolderSymbols(Class controllerClass, Class cellClass)
+{
+	SEL viewSel = @selector(outlineView:viewForTableColumn:item:);
+	SEL imageSel = NSSelectorFromString(@"image");
+	SEL updateSel = @selector(updateNameAndIcon);
+	Method viewMethod = class_getInstanceMethod(controllerClass, viewSel);
+	Method imageMethod = class_getInstanceMethod(cellClass, imageSel);
+	if(viewMethod == NULL || imageMethod == NULL || ![cellClass instancesRespondToSelector:updateSel])
+	{
+		return;
+	}
+
+	NSView* (*origView)(id, SEL, NSOutlineView*, NSTableColumn*, id) = (void*)method_getImplementation(viewMethod);
+	method_setImplementation(viewMethod, imp_implementationWithBlock(^NSView*(id _self, NSOutlineView* outlineView, NSTableColumn* tableColumn, id item) {
+		NSView* view = origView(_self, viewSel, outlineView, tableColumn, item);
+		if([view isKindOfClass:cellClass])
+		{
+			// The cell already has its icon, from its previous item if it was reused; update it for this one.
+			objc_setAssociatedObject(view, LNFinderSidebarItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+			[(NSView<LNFinderSidebarItemCell>*)view updateNameAndIcon];
+		}
+
+		return view;
+	}));
+
+	NSImage* (*origImage)(id, SEL) = (void*)method_getImplementation(imageMethod);
+	method_setImplementation(imageMethod, imp_implementationWithBlock(^NSImage*(NSView* _self) {
+		return LNFinderSidebarCustomFolderImage(origImage(_self, imageSel), objc_getAssociatedObject(_self, LNFinderSidebarItemKey));
+	}));
+}
+
+// An open/save panel shows FinderKit's copy of Finder's sidebar, FI_TSidebarViewController and FI_TSidebarItemCell,
+// with the same structure and the same symbol lookup. The panel service (com.apple.appkit.xpc.openAndSavePanelService)
+// links FinderKit, so its classes exist already. An app's in-process panel (NSUseRemoteSavePanel disabled) loads
+// FinderKit only when it first builds a panel's browser, in -[NSLocalSavePanel _makeFinderKitView], so install the
+// sidebar hooks after that returns. Either way, once.
+static void LNSavePanelInstallCustomFolderSymbolsOnce(void)
+{
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		LNFinderSidebarInstallCustomFolderSymbols(NSClassFromString(@"FI_TSidebarViewController"), NSClassFromString(@"FI_TSidebarItemCell"));
+	});
+}
+
+static void LNSavePanelInstallCustomFolderSymbols(void)
+{
+	if(NSClassFromString(@"FI_TSidebarItemCell") != nil)
+	{
+		LNSavePanelInstallCustomFolderSymbolsOnce();
+		return;
+	}
+
+	Class cls = NSClassFromString(@"NSLocalSavePanel");
+	SEL sel = NSSelectorFromString(@"_makeFinderKitView");
+	Method m = class_getInstanceMethod(cls, sel);
+	if(m == NULL)
+	{
+		return;
+	}
+
+	id (*orig)(id, SEL) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^id(id _self) {
+		id rv = orig(_self, sel);
+		LNSavePanelInstallCustomFolderSymbolsOnce();
+
+		return rv;
+	}));
+}
+
 void NSMenuItemSetHiddenFromRep(NSMenu* menu)
 {
 	for(NSMenuItem* item in menu.itemArray)
@@ -1320,7 +1450,11 @@ static void __start(void)
 				orig(_self, sel, showAutosave, nonModalError);
 			}));
 		}
+
+		LNFinderSidebarInstallCustomFolderSymbols(NSClassFromString(@"TSidebarViewController"), NSClassFromString(@"TSidebarItemCell"));
 	}
+
+	LNSavePanelInstallCustomFolderSymbols();
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
 	{
@@ -1332,17 +1466,17 @@ static void __start(void)
 		LNScreenshotInstall();
 	}
 
-	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"])
-	{
-		LNGlassPanelInstall(NSClassFromString(@"ControlCenterApp.ModuleWindow"), LNControlCenterUpdateGlassPanel);
-	}
-
-	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.notificationcenterui"])
-	{
-
-		LNGlassPanelInstall(NSClassFromString(@"NotificationCenterApp.NotificationCenterWindow"), LNNotificationCenterUpdateGlassPanel);
-		LNNotificationCenterInstallTracking();
-	}
+//	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"])
+//	{
+//		LNGlassPanelInstall(NSClassFromString(@"ControlCenterApp.ModuleWindow"), LNControlCenterUpdateGlassPanel);
+//	}
+//
+//	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.notificationcenterui"])
+//	{
+//
+//		LNGlassPanelInstall(NSClassFromString(@"NotificationCenterApp.NotificationCenterWindow"), LNNotificationCenterUpdateGlassPanel);
+//		LNNotificationCenterInstallTracking();
+//	}
 
 	// Long-pressing the input source shortcut (e.g. Option-Space) shows the switcher HUD. Releasing the modifier
 	// commits the HUD's selection and hides the HUD, but switching the input source then posts a flags-changed event
