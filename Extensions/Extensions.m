@@ -17,6 +17,8 @@
 #import <mach-o/loader.h>
 #import <mach-o/nlist.h>
 #import <libkern/OSCacheControl.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 
 
 @interface NSImage ()
@@ -1209,6 +1211,151 @@ static void LNSavePanelInstallCustomFolderSymbols(void)
 	}));
 }
 
+// Tints the menu bar of every screen while the Mac runs on a low battery: amber at 15% or less, red under 7%. Each screen
+// gets a borderless window just below the menu bar's level, so the menu bar draws over it; on AC power, or above the
+// thresholds, the windows are closed. The window server picks light or dark menu bar items from the desktop picture,
+// not from these windows, so both colors are dark enough for light items, and still read with dark ones.
+static const NSInteger LNBatteryMenuBarAmberPercent = 15;
+static const NSInteger LNBatteryMenuBarRedPercent = 7;
+
+// AppKit moves windows out of the menu bar's area when they are ordered in or moved; keep these where they are put.
+@interface LNBatteryMenuBarWindow : NSWindow @end
+@implementation LNBatteryMenuBarWindow
+
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen*)screen
+{
+	return frameRect;
+}
+
+@end
+
+static NSMutableArray<NSWindow*>* LNBatteryMenuBarWindows;
+
+static NSColor* LNBatteryMenuBarColor(void)
+{
+	CFTypeRef info = IOPSCopyPowerSourcesInfo();
+	if(info == NULL)
+	{
+		return nil;
+	}
+
+	NSColor* color = nil;
+	NSArray* sources = CFBridgingRelease(IOPSCopyPowerSourcesList(info));
+	for(id source in sources)
+	{
+		NSDictionary* description = (__bridge NSDictionary*)IOPSGetPowerSourceDescription(info, (__bridge CFTypeRef)source);
+		if(![description[@kIOPSTypeKey] isEqualToString:@kIOPSInternalBatteryType] ||
+		   ![description[@kIOPSPowerSourceStateKey] isEqualToString:@kIOPSBatteryPowerValue])
+		{
+			continue;
+		}
+
+		NSInteger current = [description[@kIOPSCurrentCapacityKey] integerValue];
+		NSInteger max = [description[@kIOPSMaxCapacityKey] integerValue];
+		if(max <= 0)
+		{
+			continue;
+		}
+
+		NSInteger percent = current * 100 / max;
+		if(percent < LNBatteryMenuBarRedPercent)
+		{
+			color = NSColor.systemRedColor;
+		}
+		else if(percent <= LNBatteryMenuBarAmberPercent)
+		{
+			color = [NSColor colorWithSRGBRed:0.78 green:0.45 blue:0.0 alpha:1.0];
+		}
+		break;
+	}
+
+	CFRelease(info);
+	return color;
+}
+
+// The menu bar's area of a screen. With the menu bar shown, it is what the visible frame leaves out at the top; with
+// it hidden automatically, the visible frame reaches the top, so use the notch's height, or the status bar's.
+static NSRect LNBatteryMenuBarFrame(NSScreen* screen)
+{
+	NSRect frame = screen.frame;
+	CGFloat height = NSMaxY(frame) - NSMaxY(screen.visibleFrame);
+	if(height <= 0.0)
+	{
+		height = MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness);
+	}
+
+	return NSMakeRect(NSMinX(frame), NSMaxY(frame) - height, NSWidth(frame), height);
+}
+
+static void LNBatteryMenuBarUpdate(void)
+{
+	NSColor* color = LNBatteryMenuBarColor();
+	NSArray<NSScreen*>* screens = color != nil ? NSScreen.screens : @[];
+
+	while(LNBatteryMenuBarWindows.count > screens.count)
+	{
+		[LNBatteryMenuBarWindows.lastObject close];
+		[LNBatteryMenuBarWindows removeLastObject];
+	}
+
+	[screens enumerateObjectsUsingBlock:^(NSScreen* screen, NSUInteger idx, BOOL* stop) {
+		NSRect frame = LNBatteryMenuBarFrame(screen);
+		NSWindow* window;
+		if(idx < LNBatteryMenuBarWindows.count)
+		{
+			window = LNBatteryMenuBarWindows[idx];
+			[window setFrame:frame display:NO];
+		}
+		else
+		{
+			window = [[LNBatteryMenuBarWindow alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+			window.releasedWhenClosed = NO;
+			window.ignoresMouseEvents = YES;
+			window.hasShadow = NO;
+			window.opaque = YES;
+			window.animationBehavior = NSWindowAnimationBehaviorNone;
+			window.excludedFromWindowsMenu = YES;
+			window.level = NSMainMenuWindowLevel - 1;
+			window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+			[LNBatteryMenuBarWindows addObject:window];
+		}
+
+		window.backgroundColor = color;
+		[window orderFrontRegardless];
+	}];
+}
+
+static void LNBatteryMenuBarPowerSourcesChanged(void* context)
+{
+	LNBatteryMenuBarUpdate();
+}
+
+static void LNBatteryMenuBarInstall(void)
+{
+	LNBatteryMenuBarWindows = [NSMutableArray new];
+
+	// Windows need the app's connection to the window server, so start once the app has finished launching.
+	__block id launchObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* note) {
+		[NSNotificationCenter.defaultCenter removeObserver:launchObserver];
+		launchObserver = nil;
+
+		// Posted on every change to a power source: its charge, and plugging in or unplugging.
+		CFRunLoopSourceRef source = IOPSNotificationCreateRunLoopSource(LNBatteryMenuBarPowerSourcesChanged, NULL);
+		if(source != NULL)
+		{
+			CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+			CFRelease(source);
+		}
+
+		// Screens connecting, disconnecting or changing size, and the menu bar's height changing.
+		[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* note) {
+			LNBatteryMenuBarUpdate();
+		}];
+
+		LNBatteryMenuBarUpdate();
+	}];
+}
+
 void NSMenuItemSetHiddenFromRep(NSMenu* menu)
 {
 	for(NSMenuItem* item in menu.itemArray)
@@ -1505,6 +1652,11 @@ static void __start(void)
 	if([NSProcessInfo.processInfo.processName isEqualToString:@"screencapture"])
 	{
 		LNScreenshotInstall();
+	}
+
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"])
+	{
+		LNBatteryMenuBarInstall();
 	}
 
 //	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"])
