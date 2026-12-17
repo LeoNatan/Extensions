@@ -1211,6 +1211,61 @@ static void LNSavePanelInstallCustomFolderSymbols(void)
 	}));
 }
 
+// When Finder's list view groups its items, it hides the first group's header row and shows the group's title in the
+// column header instead: -[TListViewController reconcileFirstGroupDividerVisibility] hides row 0 with
+// -hideRowsAtIndexes:withAnimation:. A drag replaces the table's hidden rows, ignoring the ones the app hid: NSTableRowData
+// sets them to the dragged rows (or to none) as the drag begins, and clears them as it ends. The header row then appears
+// as soon as a drag starts, pushing every row down, and stays. Those NSTableRowData methods are direct, so hook the
+// NSTableView methods that call them, and have the list's controller hide the row again after each. Open/save panels
+// show FinderKit's copy of the list (FI_TListViewController), with the same method, so check any table's delegate.
+@protocol LNFinderListViewController <NSObject>
+
+- (void)reconcileFirstGroupDividerVisibility;
+
+@end
+
+static void LNFinderListReconcileFirstGroupRow(NSTableView* tableView)
+{
+	id<LNFinderListViewController> delegate = (id)tableView.delegate;
+	if([delegate respondsToSelector:@selector(reconcileFirstGroupDividerVisibility)])
+	{
+		[delegate reconcileFirstGroupDividerVisibility];
+	}
+}
+
+static void LNFinderListInstallKeepFirstGroupRowHidden(void)
+{
+	Class cls = NSTableView.class;
+
+	// The drag begins (-[NSTableRowData draggingBeginWithRowIndexes:startRow:]).
+	{
+		SEL sel = NSSelectorFromString(@"_beginGapFeedbackDragIfNeededForRows:startRow:");
+		Method m = class_getInstanceMethod(cls, sel);
+		if(m != NULL)
+		{
+			void (*orig)(id, SEL, NSIndexSet*, NSInteger) = (void*)method_getImplementation(m);
+			method_setImplementation(m, imp_implementationWithBlock(^(NSTableView* _self, NSIndexSet* rows, NSInteger startRow) {
+				orig(_self, sel, rows, startRow);
+				LNFinderListReconcileFirstGroupRow(_self);
+			}));
+		}
+	}
+
+	// The drag ends (-[NSTableRowData draggingSessionEndedAtPoint:operation:]).
+	{
+		SEL sel = @selector(draggingSession:endedAtPoint:operation:);
+		Method m = class_getInstanceMethod(cls, sel);
+		if(m != NULL)
+		{
+			void (*orig)(id, SEL, NSDraggingSession*, NSPoint, NSDragOperation) = (void*)method_getImplementation(m);
+			method_setImplementation(m, imp_implementationWithBlock(^(NSTableView* _self, NSDraggingSession* session, NSPoint screenPoint, NSDragOperation operation) {
+				orig(_self, sel, session, screenPoint, operation);
+				LNFinderListReconcileFirstGroupRow(_self);
+			}));
+		}
+	}
+}
+
 // Tints the menu bar of every screen while the Mac runs on a low battery: amber at 15% or less, red under 7%. Each screen
 // gets a borderless window just below the menu bar's level, so the menu bar draws over it; on AC power, or above the
 // thresholds, the windows are closed. The window server picks light or dark menu bar items from the desktop picture,
@@ -1643,6 +1698,8 @@ static void __start(void)
 	}
 
 	LNSavePanelInstallCustomFolderSymbols();
+
+	LNFinderListInstallKeepFirstGroupRowHidden();
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
 	{
