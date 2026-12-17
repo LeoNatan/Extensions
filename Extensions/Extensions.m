@@ -1444,6 +1444,39 @@ static void LNKeychainAccessInstallPreviewCertificates(void)
 	}));
 }
 
+// Keychain Access authenticates the user before it opens its main window: it evaluates LAPolicyDeviceOwnerAuthentication
+// through -[LAContext evaluatePolicy:options:reply:], passing the reason "Keychain Access is trying to access information
+// saved in your keychains.", and quits if it fails. Approve that one evaluation, so the window opens without a password
+// or Touch ID. Scope it to that reason (carried as a value in the options dictionary), so any other evaluation the app
+// makes, such as revealing a saved password, still authenticates.
+static NSString* const LNKeychainAccessOpenReason = @"Keychain Access is trying to access information saved in your keychains.";
+
+static void LNKeychainAccessDropOpenAuthentication(void)
+{
+	Class cls = NSClassFromString(@"LAContext");
+	SEL sel = @selector(evaluatePolicy:options:reply:);
+	Method m = class_getInstanceMethod(cls, sel);
+	if(m == NULL)
+	{
+		return;
+	}
+
+	void (*orig)(id, SEL, NSInteger, NSDictionary*, void (^)(BOOL, NSError*)) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^(id _self, NSInteger policy, NSDictionary* options, void (^reply)(BOOL, NSError*)) {
+		if([options.allValues containsObject:LNKeychainAccessOpenReason])
+		{
+			if(reply != nil)
+			{
+				reply(YES, nil);
+			}
+
+			return;
+		}
+
+		orig(_self, sel, policy, options, reply);
+	}));
+}
+
 // Tints the menu bar of every screen while the Mac runs on a low battery: amber at 15% or less, red under 7%. Each screen
 // gets a borderless window just below the menu bar's level, so the menu bar draws over it; on AC power, or above the
 // thresholds, the windows are closed. The window server picks light or dark menu bar items from the desktop picture,
@@ -1886,6 +1919,7 @@ static void __start(void)
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.keychainaccess"])
 	{
+		LNKeychainAccessDropOpenAuthentication();
 		LNKeychainAccessInstallPreviewCertificates();
 	}
 
