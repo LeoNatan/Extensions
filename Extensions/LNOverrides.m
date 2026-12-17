@@ -26,6 +26,25 @@
 
 @end
 
+@interface NSButtonCell ()
+
+// _NSThemeWidgetCell
+- (NSWindow*)_realWindow;
+- (void)invalidateBezelConfigurationForDisplayOrLayout:(BOOL)forLayout;
+
+@end
+
+@interface NSWindow ()
+
+@property (class, nonatomic, readonly) BOOL _shouldZoomOnDoubleClick;
+@property (nonatomic, readonly) BOOL _inFullScreen;
+@property (nonatomic, readonly) BOOL _zoomButtonIsFullScreenButton;
+
+- (BOOL)_validateWindowControlActionForButtonType:(NSWindowButton)buttonType sender:(id)sender;
+- (void)_zoomFill:(id)sender;
+
+@end
+
 
 @interface LNOverride ()
 
@@ -164,6 +183,83 @@ static LNOverride* LNOverrideMakeLegacyTrafficLights(void)
 				button.needsLayout = YES;
 				button.needsDisplay = YES;
 			}
+		}
+	}];
+}
+
+#pragma mark Green button enlarges
+
+// The green button's action is -[NSWindow _setNeedsZoom:]. For a window that can go full screen
+// (-_zoomButtonIsFullScreenButton), it toggles full screen, unless Option is held (the current event's modifier flags),
+// the window is not in full screen, and -_validateWindowControlActionForButtonType:sender: says the button's own click
+// sent the action: then it zooms (-zoom:) or fills the screen (-_zoomFill:), following the "Double-click a window's
+// title bar" setting (+_shouldZoomOnDoubleClick). Take that Option path whenever the window is not in full screen; in
+// full screen, the button still exits it. The validation reads and clears a flag the click sets
+// (-_setWindowActionInitiatedFromValidButton:), so when it fails, the original goes on to full screen, as with Option.
+// The button's glyph comes from -[_NSThemeWidgetCell widgetType]: 4 (full screen arrows) for such a window, outside
+// full screen, unless +[NSEvent modifierFlags] has Option, then 2 (zoom). Return 2 there too.
+static LNOverride* LNOverrideMakeGreenButtonEnlarges(void)
+{
+	Class cellClass = NSClassFromString(@"_NSThemeWidgetCell");
+	SEL actionSel = NSSelectorFromString(@"_setNeedsZoom:");
+	SEL widgetTypeSel = NSSelectorFromString(@"widgetType");
+	Method actionMethod = class_getInstanceMethod(NSWindow.class, actionSel);
+	Method widgetTypeMethod = class_getInstanceMethod(cellClass, widgetTypeSel);
+	if(actionMethod == NULL || widgetTypeMethod == NULL ||
+	   ![NSWindow respondsToSelector:@selector(_shouldZoomOnDoubleClick)] ||
+	   ![NSWindow instancesRespondToSelector:@selector(_inFullScreen)] ||
+	   ![NSWindow instancesRespondToSelector:@selector(_zoomButtonIsFullScreenButton)] ||
+	   ![NSWindow instancesRespondToSelector:@selector(_validateWindowControlActionForButtonType:sender:)] ||
+	   ![NSWindow instancesRespondToSelector:@selector(_zoomFill:)] ||
+	   ![cellClass instancesRespondToSelector:@selector(_realWindow)] ||
+	   ![cellClass instancesRespondToSelector:@selector(invalidateBezelConfigurationForDisplayOrLayout:)])
+	{
+		return nil;
+	}
+
+	return [[LNOverride alloc] initWithTitle:@"Green Button Enlarges" defaultsKey:@"LNOverrideGreenButtonEnlarges" install:^(LNOverride* override) {
+		__weak LNOverride* weakOverride = override;
+
+		void (*origAction)(id, SEL, id) = (void*)method_getImplementation(actionMethod);
+		method_setImplementation(actionMethod, imp_implementationWithBlock(^(NSWindow* _self, id sender) {
+			if(weakOverride.isEnabled && _self._zoomButtonIsFullScreenButton && !_self._inFullScreen && [_self _validateWindowControlActionForButtonType:NSWindowZoomButton sender:sender])
+			{
+				if(NSWindow._shouldZoomOnDoubleClick)
+				{
+					[_self zoom:sender];
+				}
+				else
+				{
+					[_self _zoomFill:sender];
+				}
+
+				return;
+			}
+
+			origAction(_self, actionSel, sender);
+		}));
+
+		NSInteger (*origWidgetType)(id, SEL) = (void*)method_getImplementation(widgetTypeMethod);
+		method_setImplementation(widgetTypeMethod, imp_implementationWithBlock(^NSInteger(NSButtonCell* _self) {
+			NSInteger widgetType = origWidgetType(_self, widgetTypeSel);
+			if(widgetType == 4 && weakOverride.isEnabled && !_self._realWindow._inFullScreen)
+			{
+				return 2;
+			}
+
+			return widgetType;
+		}));
+	} changed:^(LNOverride* override) {
+		// Existing buttons keep their glyph until their bezel configuration is rebuilt.
+		for(NSWindow* window in NSApp.windows)
+		{
+			NSButton* button = [window standardWindowButton:NSWindowZoomButton];
+			if(![button.cell isKindOfClass:cellClass])
+			{
+				continue;
+			}
+
+			[(NSButtonCell*)button.cell invalidateBezelConfigurationForDisplayOrLayout:NO];
 		}
 	}];
 }
@@ -499,6 +595,12 @@ static NSArray<LNOverride*>* _allOverrides;
 	if(legacyTrafficLights != nil)
 	{
 		[overrides addObject:legacyTrafficLights];
+	}
+
+	LNOverride* greenButtonEnlarges = LNOverrideMakeGreenButtonEnlarges();
+	if(greenButtonEnlarges != nil)
+	{
+		[overrides addObject:greenButtonEnlarges];
 	}
 
 	LNOverride* wideAlertLayout = LNOverrideMakeWideAlertLayout();
