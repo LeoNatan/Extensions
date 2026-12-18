@@ -26,7 +26,8 @@ After changing the code, run `./install.sh` from the clone.
 
 - Builds the Debug configuration for arm64 and arm64e.
 - Installs the dylib at `~/Extensions`. It writes a new file and renames it over the old one, because overwriting the file in place gets newly launched processes killed for an invalid code signature.
-- Copies `inject.sh` to `~/Extensions-Inject.sh`, and installs the `com.LeoNatan.Inject` LaunchAgent, which runs that script at every login.
+- Copies `inject.sh` to `~/Extensions-Inject.sh`.
+- Installs the `com.LeoNatan.Inject` LaunchDaemon, which sets the variables at every login, and asks for your password to do so. A LaunchAgent would run seconds into the login, after the Dock, Finder, login items and restored apps have launched without the dylib. The daemon runs as root from boot, and sets the variables in the new login session as soon as loginwindow creates it, before those launch. Then it restarts any of the agents listed below that launched first anyway. It logs to `/var/log/com.LeoNatan.Inject.log`. Its helper, built from `Inject/main.c`, and its copy of `inject.sh` are in `/Library/PrivilegedHelperTools`.
 - Runs the script. It sets `DYLD_INSERT_LIBRARIES` and `__XPC_DYLD_INSERT_LIBRARIES` with `launchctl setenv`. Apps' own XPC services, such as the open/save panel service, start with a clean environment; xpcproxy passes them the app's `__XPC_`-prefixed variables without the prefix, which is how the dylib reaches them. The script then restarts the agents that run all the time, so they load the new dylib: MenuBarAgent, Control Center, Notification Center, Finder, Dock, SystemUIServer, AXVisualSupportAgent, TextInputSwitcher, UserNotificationCenter and iconservicesagent.
 
 Other apps pick up the new dylib the next time they launch.

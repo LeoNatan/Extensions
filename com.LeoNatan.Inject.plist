@@ -4,13 +4,19 @@
 <dict>
 	<key>Label</key>
 	<string>com.LeoNatan.Inject</string>
+	<!-- install.sh fills in the arguments: the helper, the uid, the dylib and the injection script. -->
 	<key>ProgramArguments</key>
-	<array>
-		<string>/bin/zsh</string>
-		<string>-c</string>
-		<string>"$HOME/Extensions-Inject.sh"</string>
-	</array>
+	<array/>
 	<key>RunAtLoad</key>
 	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<!-- The helper has to act in the first milliseconds of a login, when the system is busiest. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/com.LeoNatan.Inject.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/com.LeoNatan.Inject.log</string>
 </dict>
 </plist>
