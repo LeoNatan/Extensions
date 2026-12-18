@@ -41,6 +41,8 @@ defaults write -g _NS_4445425547 -bool YES
 
 Overrides are stored in the global domain, so a toggle applies to every app, and running apps update right away. Sandboxed apps show the menu items but can't change them.
 
+AppKit builds the Debug menu as each app launches, and its Runtime Info item reads the Info.plist of every framework the app has loaded, which delayed Safari's first window by 150–440 ms. The menu is now built the first time it's opened, or when its Command-F12 shortcut (Break in Debugger) is pressed.
+
 | Override | Key | What it does |
 | --- | --- | --- |
 | Legacy Traffic Lights | `LNOverrideLegacyTrafficLights` | The close, minimize and zoom buttons use their artwork from before Liquid Glass. Their positions and the titlebar's height stay as they are now. |
@@ -70,6 +72,7 @@ These are always on.
 
 - **Toolbar items stay put.** Some toolbar buttons share one glass background, such as New Tab and Tab Overview. When a button appears or disappears in such a group (like the temporary Downloads button), the other buttons used to jump sideways and slide back. They now stay put, and the glass grows or shrinks around them.
 - **Bookmarks menu favicons keep their size.** After typing in the address bar, icons in the Bookmarks menu were drawn at the size of the address bar's suggestions. They now stay at menu size.
+- **Faster launch with many extensions.** At every launch, Safari checked the code signature of every extension and, once per extension, of its whole app, reading every file of each. With several ad blockers and a password manager, that was about 2 GB and over a second before the first window. Safari still checks each signature, its certificate and revocation, but no longer reads the extension's files.
 
 ### Terminal
 

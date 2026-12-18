@@ -20,6 +20,7 @@
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <Security/Security.h>
 
 
 @interface NSImage ()
@@ -98,6 +99,46 @@ static void LNToolbarPlatterAddFrameOverride(Class cls, SEL sel)
 		LNToolbarPlatterAlignContent(_self);
 	}), method_getTypeEncoding(m));
 }
+
+// At launch, Safari checks the code signature of every app extension: the extension
+// (-[NSExtension(SafariServicesExtras) sf_untrustedCodeSigningDictionaryFromCodeRef:enforcingCodeSigningRequirement:skipValidityCheck:failedCodeSigningRequirements:])
+// and, once per extension, its whole containing app (-[NSExtension(SafariServicesExtras) sf_containingAppIsValidAppBundle]),
+// with nested code. That hashes every file of every bundle, on every launch: an app with 17 content blockers is hashed
+// 17 times. With a few ad blockers and password managers installed, that is about 2 GB read and 1.3–1.6 s before the
+// first window. For these calls only, keep checking the signature, the requirement (signing certificate and
+// identifier) and revocation, but skip hashing the executable, resources and nested code. The kernel still checks an
+// extension's executable pages when it runs.
+static BOOL LNSafariLightCodeSignatureChecks;
+static const char* const LNSafariServicesPath = "/System/Library/Frameworks/SafariServices.framework/Versions/A/SafariServices";
+
+static SecCSFlags LNSafariCodeSignatureCheckFlags(SecCSFlags flags, void* caller)
+{
+	Dl_info info;
+	if(!LNSafariLightCodeSignatureChecks || dladdr(caller, &info) == 0 || info.dli_fname == NULL || strcmp(info.dli_fname, LNSafariServicesPath) != 0)
+	{
+		return flags;
+	}
+
+	return (flags & ~kSecCSCheckNestedCode) | kSecCSDoNotValidateExecutable | kSecCSDoNotValidateResources;
+}
+
+static OSStatus LNSafariStaticCodeCheckValidity(SecStaticCodeRef code, SecCSFlags flags, SecRequirementRef requirement)
+{
+	return SecStaticCodeCheckValidity(code, LNSafariCodeSignatureCheckFlags(flags, __builtin_return_address(0)), requirement);
+}
+
+static OSStatus LNSafariStaticCodeCheckValidityWithErrors(SecStaticCodeRef code, SecCSFlags flags, SecRequirementRef requirement, CFErrorRef* errors)
+{
+	return SecStaticCodeCheckValidityWithErrors(code, LNSafariCodeSignatureCheckFlags(flags, __builtin_return_address(0)), requirement, errors);
+}
+
+__attribute__((used, section("__DATA,__interpose"))) static const struct {
+	const void* replacement;
+	const void* replacee;
+} LNSafariStaticCodeCheckValidityInterpose[] = {
+	{ (const void*)LNSafariStaticCodeCheckValidity, (const void*)SecStaticCodeCheckValidity },
+	{ (const void*)LNSafariStaticCodeCheckValidityWithErrors, (const void*)SecStaticCodeCheckValidityWithErrors },
+};
 
 // IconServices ignores an icon file whose resolved path is outside the bundle that names it ("Icon resource escapes the
 // bundle"), and IFBundle, which restricts resources to the bundle, returns no URL for it; both check with
@@ -1457,6 +1498,8 @@ static void __start(void)
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Safari"])
 	{
+		LNSafariLightCodeSignatureChecks = YES;
+
 		Class cls = NSClassFromString(@"NSToolbarPlatterView");
 		if(cls != nil &&
 		   [cls instancesRespondToSelector:@selector(targetFrame)] &&
