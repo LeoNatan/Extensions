@@ -1,6 +1,6 @@
 #!/bin/zsh -e
 cd "${0:A:h}"
-xcodebuild -configuration Debug -arch x86_64 -arch arm64 -arch arm64e only_active_arch=no
+xcodebuild -configuration Debug -arch arm64 -arch arm64e only_active_arch=no
 launchctl unsetenv DYLD_INSERT_LIBRARIES
 launchctl unsetenv __XPC_DYLD_INSERT_LIBRARIES
 # Copy to a new file and rename it over the old one: running processes have the old file mapped, and the kernel keeps its

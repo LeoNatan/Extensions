@@ -1,0 +1,105 @@
+# Extensions
+
+A dylib that is injected into every process on macOS through `DYLD_INSERT_LIBRARIES`, and into apps' XPC services through `__XPC_DYLD_INSERT_LIBRARIES`. When it loads, it fixes bugs and changes behavior in specific system apps and in AppKit itself. Some changes are always on; others are overrides you can toggle from the AppKit Debug menu.
+
+## Requirements
+
+The system has to allow injecting into Apple's processes: SIP off, AMFI relaxed and library validation disabled. The commands are in [Take Control of macOS](https://gist.github.com/LeoNatan/b1cf77e1a0df2558f02631656e596408). Building needs Xcode.
+
+## Install
+
+```bash
+[ -d ~/Developer/Extensions ] || git clone https://github.com/LeoNatan/Extensions.git ~/Developer/Extensions; git -C ~/Developer/Extensions pull --ff-only && ~/Developer/Extensions/install.sh
+```
+
+This clones the repository into `~/Developer/Extensions`, or updates it if it's already there, then builds and installs. Run the same line again to update.
+
+To update an existing clone:
+
+```bash
+git -C ~/Developer/Extensions pull --ff-only && ~/Developer/Extensions/install.sh
+```
+
+After changing the code, run `./install.sh` from the clone.
+
+### What `install.sh` does
+
+- Builds the Debug configuration for arm64 and arm64e.
+- Installs the dylib at `~/Extensions`. It writes a new file and renames it over the old one, because overwriting the file in place gets newly launched processes killed for an invalid code signature.
+- Copies `inject.sh` to `~/Extensions-Inject.sh`, and installs the `com.LeoNatan.Inject` LaunchAgent, which runs that script at every login.
+- Runs the script. It sets `DYLD_INSERT_LIBRARIES` and `__XPC_DYLD_INSERT_LIBRARIES` with `launchctl setenv`. Apps' own XPC services, such as the open/save panel service, start with a clean environment; xpcproxy passes them the app's `__XPC_`-prefixed variables without the prefix, which is how the dylib reaches them. The script then restarts the agents that run all the time, so they load the new dylib: MenuBarAgent, Control Center, Notification Center, Finder, Dock, SystemUIServer, AXVisualSupportAgent, TextInputSwitcher and UserNotificationCenter.
+
+Other apps pick up the new dylib the next time they launch.
+
+## Overrides
+
+Overrides are toggled from the AppKit Debug menu, under **Léo's Overrides**. To turn on the Debug menu:
+
+```bash
+defaults write -g _NS_4445425547 -bool YES
+```
+
+Overrides are stored in the global domain, so a toggle applies to every app, and running apps update right away. Sandboxed apps show the menu items but can't change them.
+
+| Override | Key | What it does |
+| --- | --- | --- |
+| Legacy Traffic Lights | `LNOverrideLegacyTrafficLights` | The close, minimize and zoom buttons use their artwork from before Liquid Glass. Their positions and the titlebar's height stay as they are now. |
+| Green Button Enlarges | `LNOverrideGreenButtonEnlarges` | Clicking the green button does what Option-clicking it does: it enlarges the window instead of entering full screen. It zooms or fills according to System Settings → Desktop & Dock → "Double-click a window's title bar to". |
+| Wide Alert Layout | `LNOverrideWideAlertLayout` | Alerts always use the wide layout: icon on the left, buttons in a row. If the system default `NSAlertAlwaysUseWideLayout` is already set, alerts already use the wide layout, so the menu item shows as on and is disabled. |
+| Disable Grammar Animation | `NSTextViewAnimateAlwaysOnProofreadingSuggestions` | Stops the shimmer animation that plays over each new grammar suggestion as you type. The suggestion's underline is still drawn. |
+| Disable Writing Tools | `LNOverrideDisableWritingTools` | Writing Tools is reported as unavailable, which removes it from the Edit menu, context menus (including in web views) and the Writing Tools button that appears next to selected text. |
+| Disable Live Activities | `LNOverrideDisableLiveActivities` | The menu bar and Control Center show no Live Activities. While recording the screen, the menu bar shows the older recording item with a stop button instead. The System & App Protection Override indicator is hidden too. A change takes effect once the menu bar and Control Center processes restart, such as after running `~/Extensions-Inject.sh` or logging in again. |
+| AppKit View Hierarchy for Catalyst | `LNOverrideCatalystAppKitViewHierarchy` | Xcode only. The view debugger shows the AppKit view hierarchy of Mac Catalyst apps instead of the UIKit one. |
+
+The Debug menu also has **Feature Flags**:
+- **Record Feature Flag Requests** is a per-app switch that records every feature flag the app queries.
+- **Show Requested Feature Flags…** lists the recorded flags with the value the system returned for each. Each flag can be overridden to enabled or disabled for that app; overrides take effect from the next launch.
+- Holding Option-Shift while an app launches ignores its feature flag overrides for that launch only; they stay saved.
+
+## Fixes
+
+These are always on.
+
+### Finder and open/save panels
+
+- **No dead document-title chevron.** Finder windows no longer show the chevron next to the window title. It appeared because the window has a folder URL, but clicking it did nothing, since a Finder window has no document.
+- **Custom folder symbols in the sidebar.** A folder with a custom symbol shows it in the Finder sidebar and in open/save panel sidebars, instead of the generic folder symbol. Filled symbols are drawn as their outline variant, in monochrome.
+- **List view doesn't jump when a drag starts.** In list views grouped by Kind, Date and so on, the first group's header row is hidden and its title shows in the column header instead. Starting a drag used to make that row reappear, pushing every row down, and it stayed visible afterwards. It now stays hidden.
+
+### Safari
+
+- **Toolbar items stay put.** Some toolbar buttons share one glass background, such as New Tab and Tab Overview. When a button appears or disappears in such a group (like the temporary Downloads button), the other buttons used to jump sideways and slide back. They now stay put, and the glass grows or shrinks around them.
+- **Bookmarks menu favicons keep their size.** After typing in the address bar, icons in the Bookmarks menu were drawn at the size of the address bar's suggestions. They now stay at menu size.
+
+### Terminal
+
+- **Terminal keeps its window size.** The find bar, new tabs, Open Folder in New Tab, toggling the tab bar and closing a tab no longer resize the window. Full-screen windows are not affected.
+
+### Keychain Access
+
+- **Opens without a Touch ID or password prompt.** Keychain Access asks for Touch ID or your password before showing its main window; that prompt is skipped. Revealing a saved password still asks.
+- **Certificates open in a preview window.** Opening a certificate shows it in a Quick Look window with an **Install** button, instead of importing it right away. Keychains and PKCS #12 files are imported as before.
+
+### Screenshots
+
+- **Window screenshots of light glass.** In single-window screenshots (Command-Shift-4, then Space), light glass no longer comes out flat dark gray. A window captured on its own has nothing behind it, so its glass looks as it would over black. The window is now captured a second time over white, and the two captures are combined so the glass looks as it does over white. HDR screenshots are handled too.
+
+### Menu bar
+
+- **Low-battery tint.** On battery, the menu bar on every screen turns amber at 15% or less and red below 7%.
+
+### Input sources
+
+- **Long-press input source switching sticks.** Choosing an input source from the switcher, by holding the shortcut (such as Option-Space), no longer switches back when you release the modifier.
+
+### Alerts
+
+- **User notification alerts.** In alerts shown by UserNotificationCenter, the first button is drawn as destructive (red), and the alert becomes the key window, in front of other windows.
+
+### Xcode
+
+- **Claude agent launches with AMFI off.** With AMFI off (`amfi_get_out_of_my_way=1`), the kernel doesn't report the Claude agent's team identifier, so Xcode's signing check fails and Xcode refuses to launch the agent ("trustValidationError"). That check is patched to pass. If Xcode's check function can't be found, nothing is patched, and the agent still doesn't launch.
+
+### Adobe Photoshop
+
+- **Native menu items.** Photoshop's custom menu item views are not installed, so its menus use standard AppKit menu items.
