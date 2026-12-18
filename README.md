@@ -27,7 +27,7 @@ After changing the code, run `./install.sh` from the clone.
 - Builds the Debug configuration for arm64 and arm64e.
 - Installs the dylib at `~/Extensions`. It writes a new file and renames it over the old one, because overwriting the file in place gets newly launched processes killed for an invalid code signature.
 - Copies `inject.sh` to `~/Extensions-Inject.sh`, and installs the `com.LeoNatan.Inject` LaunchAgent, which runs that script at every login.
-- Runs the script. It sets `DYLD_INSERT_LIBRARIES` and `__XPC_DYLD_INSERT_LIBRARIES` with `launchctl setenv`. Apps' own XPC services, such as the open/save panel service, start with a clean environment; xpcproxy passes them the app's `__XPC_`-prefixed variables without the prefix, which is how the dylib reaches them. The script then restarts the agents that run all the time, so they load the new dylib: MenuBarAgent, Control Center, Notification Center, Finder, Dock, SystemUIServer, AXVisualSupportAgent, TextInputSwitcher and UserNotificationCenter.
+- Runs the script. It sets `DYLD_INSERT_LIBRARIES` and `__XPC_DYLD_INSERT_LIBRARIES` with `launchctl setenv`. Apps' own XPC services, such as the open/save panel service, start with a clean environment; xpcproxy passes them the app's `__XPC_`-prefixed variables without the prefix, which is how the dylib reaches them. The script then restarts the agents that run all the time, so they load the new dylib: MenuBarAgent, Control Center, Notification Center, Finder, Dock, SystemUIServer, AXVisualSupportAgent, TextInputSwitcher, UserNotificationCenter and iconservicesagent.
 
 Other apps pick up the new dylib the next time they launch.
 
@@ -84,6 +84,10 @@ These are always on.
 ### Screenshots
 
 - **Window screenshots of light glass.** In single-window screenshots (Command-Shift-4, then Space), light glass no longer comes out flat dark gray. A window captured on its own has nothing behind it, so its glass looks as it would over black. The window is now captured a second time over white, and the two captures are combined so the glass looks as it does over white. HDR screenshots are handled too.
+
+### Device icons
+
+- **iPhone, iPad, Apple TV and Apple Watch icons.** Device icons, such as in Device Hub and Safari's Develop menu, show the device again instead of a blank document. In macOS 27.4 the icon files of device types are links outside the bundle that declares the types, and icon services ignored them.
 
 ### Menu bar
 

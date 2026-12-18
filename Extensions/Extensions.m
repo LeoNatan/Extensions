@@ -99,6 +99,42 @@ static void LNToolbarPlatterAddFrameOverride(Class cls, SEL sel)
 	}), method_getTypeEncoding(m));
 }
 
+// IconServices ignores an icon file whose resolved path is outside the bundle that names it ("Icon resource escapes the
+// bundle"), and IFBundle, which restricts resources to the bundle, returns no URL for it; both check with
+// -[NSURL _IF_isContainedInDirectory:]. The icons in CoreTypes' MobileDevices.bundle (iPhone, iPad, Apple TV, Apple
+// Watch, ...) are symlinks to the same paths under /System/Library/Templates/Data, so every device type gets the blank
+// document icon. The check keeps a bundle from naming files elsewhere on disk as its icons; count a file in
+// CoreTypes.bundle as contained when it resolves to its own path under /System/Library/Templates/Data, which, like
+// CoreTypes.bundle, is on the sealed system volume.
+static void LNIconServicesInstallCoreTypesTemplateResources(void)
+{
+	SEL sel = NSSelectorFromString(@"_IF_isContainedInDirectory:");
+	Method m = class_getInstanceMethod(NSURL.class, sel);
+	if(m == NULL)
+	{
+		return;
+	}
+
+	NSString* coreTypesPath = @"/System/Library/CoreServices/CoreTypes.bundle/";
+	NSString* templatesPath = @"/System/Library/Templates/Data";
+	BOOL (*orig)(id, SEL, NSURL*) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^BOOL(NSURL* _self, NSURL* directory) {
+		if(orig(_self, sel, directory))
+		{
+			return YES;
+		}
+
+		if(!_self.isFileURL || !directory.isFileURL || ![[directory.path stringByAppendingString:@"/"] hasPrefix:coreTypesPath])
+		{
+			return NO;
+		}
+
+		NSString* path = _self.URLByStandardizingPath.path;
+		NSString* resolvedPath = _self.URLByResolvingSymlinksInPath.path;
+		return [path hasPrefix:coreTypesPath] && [resolvedPath isEqualToString:[templatesPath stringByAppendingString:path]];
+	}));
+}
+
 // Terminal sizes its windows to the active shell's rows and columns: -[TTWindowController updateWindowGeometry] sets
 // the window's frame to fit the grid, plus the find bar while it is shown. A window that can't grow, e.g. one as tall as
 // the screen, keeps its frame when a bar appears, so the grid loses rows to the bar; when the bar goes away, the window
@@ -1476,6 +1512,8 @@ static void __start(void)
 	LNSavePanelInstallCustomFolderSymbols();
 
 	LNFinderListInstallKeepFirstGroupRowHidden();
+
+	LNIconServicesInstallCoreTypesTemplateResources();
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
 	{

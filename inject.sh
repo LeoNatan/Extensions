@@ -5,4 +5,4 @@ launchctl setenv DYLD_INSERT_LIBRARIES "$HOME/Extensions"
 # An app's own XPC services (such as AppKit's open/save panel service) start with a clean environment; xpcproxy passes
 # them the app's __XPC_-prefixed variables, without the prefix.
 launchctl setenv __XPC_DYLD_INSERT_LIBRARIES "$HOME/Extensions"
-for j in com.apple.MenuBarAgent com.apple.controlcenter com.apple.notificationcenterui.agent com.apple.Finder com.apple.Dock.agent com.apple.SystemUIServer.agent com.apple.accessibility.AXVisualSupportAgent com.apple.TextInputSwitcher com.apple.UserNotificationCenterAgent ; do /bin/launchctl kickstart -k gui/$(id -u)/$j; done
+for j in com.apple.MenuBarAgent com.apple.controlcenter com.apple.notificationcenterui.agent com.apple.Finder com.apple.Dock.agent com.apple.SystemUIServer.agent com.apple.accessibility.AXVisualSupportAgent com.apple.TextInputSwitcher com.apple.UserNotificationCenterAgent com.apple.iconservices.iconservicesagent ; do /bin/launchctl kickstart -k gui/$(id -u)/$j; done
