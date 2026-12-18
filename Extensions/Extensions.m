@@ -1461,8 +1461,7 @@ static void LNClaudeTrustAddImage(const struct mach_header* mh, intptr_t slide)
 	LNPatchReturnTrue(fn);
 }
 
-__attribute__((constructor))
-static void __start(void)
+static void LNStart(void)
 {
 	{
 		NSString* processName = NSProcessInfo.processInfo.processName;
@@ -1637,5 +1636,16 @@ static void __start(void)
 				});
 			}));
 		}
+	}
+}
+
+// Initializers run with no autorelease pool. Some daemons, such as fileproviderd, run with
+// OBJC_DEBUG_MISSING_POOLS=halt, which aborts the process at the first autorelease without one.
+__attribute__((constructor))
+static void __start(void)
+{
+	@autoreleasepool
+	{
+		LNStart();
 	}
 }
