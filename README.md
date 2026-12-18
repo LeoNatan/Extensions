@@ -74,6 +74,7 @@ These are always on.
 ### Terminal
 
 - **Terminal keeps its window size.** The find bar, new tabs, Open Folder in New Tab, toggling the tab bar and closing a tab no longer resize the window. Full-screen windows are not affected.
+- **Windows resize to any size.** Terminal no longer rounds window sizes to whole rows and columns. Filling the screen, by double-clicking the title bar or with the green button, fills it right away, instead of landing on a size that depends on the window's size before. Dragging an edge resizes smoothly.
 
 ### Keychain Access
 

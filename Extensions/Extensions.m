@@ -282,6 +282,24 @@ static void LNTerminalInstallKeepWindowFrame(void)
 	}
 }
 
+// Terminal sets each window's content resize increments to its character cell, so that dragging an edge resizes by
+// whole rows and columns. Every other resize gets rounded too: filling the screen (a title bar double-click, the green
+// button) and tiling keep the content size a whole number of cells away from where it started, rounding past the
+// screen's edges, so the window lands at a size that depends on its starting size. Don't set the increments; the grid
+// follows the window as in any live resize, as it does when the window keeps its frame for the find bar or tab bar.
+static void LNTerminalInstallNoResizeIncrements(void)
+{
+	Class windowClass = NSClassFromString(@"TTWindow");
+	SEL sel = @selector(setContentResizeIncrements:);
+	Method m = class_getInstanceMethod(NSWindow.class, sel);
+	if(windowClass == nil || m == NULL)
+	{
+		return;
+	}
+
+	class_addMethod(windowClass, sel, imp_implementationWithBlock(^(NSWindow* _self, NSSize increments) {}), method_getTypeEncoding(m));
+}
+
 // Window screenshots (Command-Shift-4, then Space) capture the chosen window on its own, with ScreenCaptureKit. Glass
 // samples the windows behind it, and with none in the capture it samples transparent black. Its tint over black is
 // opaque, so light glass comes out flat dark gray. A stream configuration's background color is rendered behind the
@@ -1462,6 +1480,7 @@ static void __start(void)
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
 	{
 		LNTerminalInstallKeepWindowFrame();
+		LNTerminalInstallNoResizeIncrements();
 	}
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.keychainaccess"])
