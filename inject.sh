@@ -1,4 +1,4 @@
-#!/bin/zsh -e
+#!/bin/zsh
 # Runs at login (com.LeoNatan.Inject LaunchAgent) and at the end of install.sh, from the copy install.sh places next to
 # the dylib: a LaunchAgent cannot read the repository under ~/Desktop.
 launchctl setenv DYLD_INSERT_LIBRARIES "$HOME/Extensions"
