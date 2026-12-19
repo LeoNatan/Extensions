@@ -1,6 +1,6 @@
 #!/bin/zsh -e
 cd "${0:A:h}"
-xcodebuild -configuration Debug -arch arm64 -arch arm64e only_active_arch=no
+xcodebuild -configuration Debug only_active_arch=no
 tmp=$(mktemp -d)
 xcrun clang -O2 -arch arm64 -o "$tmp/com.LeoNatan.Inject" Inject/main.c -lbsm
 launchctl unsetenv DYLD_INSERT_LIBRARIES

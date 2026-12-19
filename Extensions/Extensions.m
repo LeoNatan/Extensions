@@ -1461,6 +1461,24 @@ static void LNClaudeTrustAddImage(const struct mach_header* mh, intptr_t slide)
 	LNPatchReturnTrue(fn);
 }
 
+@protocol LNUNCUserNotificationConfiguration <NSObject>
+
+@property (nonatomic, readonly, nullable) NSString* iconPath;
+
+@end
+
+@protocol LNUNCUserNotificationAlert <NSObject>
+
+@property (nonatomic, readonly) id<LNUNCUserNotificationConfiguration> configuration;
+
+@end
+
+@protocol LNUNCApplication <NSObject>
+
+- (void)alert:(NSAlert*)alert defaultAction:(id)sender;
+
+@end
+
 static void LNStart(void)
 {
 	{
@@ -1625,12 +1643,24 @@ static void LNStart(void)
 			SEL sel = NSSelectorFromString(@"show:");
 			Method m = class_getInstanceMethod(cls, sel);
 			void (*orig)(NSObject*, SEL, NSObject*) = (void*)method_getImplementation(m);
-			method_setImplementation(m, imp_implementationWithBlock(^(NSAlert* self, __kindof NSApplication* application) {
+			method_setImplementation(m, imp_implementationWithBlock(^(NSAlert<LNUNCUserNotificationAlert>* self, __kindof NSApplication<LNUNCApplication>* application) {
+				// The local network alert ("Allow “<app>” to find devices on local networks?") comes from nehelper,
+				// with Allow as its default button and NetworkExtension's LocalNetworkPrivacy.png as its icon, which
+				// identifies it in every language. Answer it as if Allow was clicked, without showing it: nehelper
+				// saves the answer.
+				NSString* iconPath = self.configuration.iconPath;
+				if([iconPath.lastPathComponent isEqualToString:@"LocalNetworkPrivacy.png"] && [iconPath containsString:@"/NetworkExtension.framework/"])
+				{
+					[application alert:self defaultAction:self.buttons.firstObject];
+
+					return;
+				}
+
 				NSButton* button = self.buttons.firstObject;
 				button.hasDestructiveAction = YES;
-				
+
 				orig(self, sel, application);
-				
+
 				dispatch_async(dispatch_get_main_queue(), ^{
 					[self.window makeKeyAndOrderFront:nil];
 				});

@@ -24,7 +24,7 @@ After changing the code, run `./install.sh` from the clone.
 
 ### What `install.sh` does
 
-- Builds the Debug configuration for arm64 and arm64e.
+- Builds the Debug configuration for x86_64, arm64 and arm64e, the architectures set in the project.
 - Installs the dylib at `~/Extensions`. It writes a new file and renames it over the old one, because overwriting the file in place gets newly launched processes killed for an invalid code signature.
 - Copies `inject.sh` to `~/Extensions-Inject.sh`.
 - Installs the `com.LeoNatan.Inject` LaunchDaemon, which sets the variables at every login, and asks for your password to do so. A LaunchAgent would run seconds into the login, after the Dock, Finder, login items and restored apps have launched without the dylib. The daemon runs as root from boot, and sets the variables in the new login session as soon as loginwindow creates it, before those launch. Then it restarts any of the agents listed below that launched first anyway. It logs to `/var/log/com.LeoNatan.Inject.log`. Its helper, built from `Inject/main.c`, and its copy of `inject.sh` are in `/Library/PrivilegedHelperTools`.
@@ -104,6 +104,7 @@ These are always on.
 ### Alerts
 
 - **User notification alerts.** In alerts shown by UserNotificationCenter, the first button is drawn as destructive (red), and the alert becomes the key window, in front of other windows.
+- **Local network access is allowed without asking.** The "Allow … to find devices on local networks?" alert is answered with Allow without being shown, and the answer is saved as if you had clicked Allow. Turning an app off in System Settings → Privacy & Security → Local Network still works. Removing an app there makes it ask again, and that is answered with Allow too.
 
 ### Xcode
 
