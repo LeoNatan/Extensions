@@ -47,7 +47,7 @@ AppKit builds the Debug menu as each app launches, and its Runtime Info item rea
 | Override | Key | What it does |
 | --- | --- | --- |
 | Legacy Traffic Lights | `LNOverrideLegacyTrafficLights` | The close, minimize and zoom buttons use their artwork from before Liquid Glass. Their positions and the titlebar's height stay as they are now. |
-| Green Button Enlarges | `LNOverrideGreenButtonEnlarges` | Clicking the green button does what Option-clicking it does: it enlarges the window instead of entering full screen. It zooms or fills according to System Settings → Desktop & Dock → "Double-click a window's title bar to". |
+| Green Button Enlarges | `LNOverrideGreenButtonEnlarges` | Clicking the green button does what Option-clicking it does: it enlarges the window instead of entering full screen. It zooms or fills according to System Settings → Desktop & Dock → "Double-click a window's title bar to". Option-clicking it enters full screen. |
 | Wide Alert Layout | `LNOverrideWideAlertLayout` | Alerts always use the wide layout: icon on the left, buttons in a row. If the system default `NSAlertAlwaysUseWideLayout` is already set, alerts already use the wide layout, so the menu item shows as on and is disabled. |
 | Disable Grammar Animation | `NSTextViewAnimateAlwaysOnProofreadingSuggestions` | Stops the shimmer animation that plays over each new grammar suggestion as you type. The suggestion's underline is still drawn. |
 | Disable Writing Tools | `LNOverrideDisableWritingTools` | Writing Tools is reported as unavailable, which removes it from the Edit menu, context menus (including in web views) and the Writing Tools button that appears next to selected text. |

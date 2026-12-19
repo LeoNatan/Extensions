@@ -193,11 +193,12 @@ static LNOverride* LNOverrideMakeLegacyTrafficLights(void)
 // (-_zoomButtonIsFullScreenButton), it toggles full screen, unless Option is held (the current event's modifier flags),
 // the window is not in full screen, and -_validateWindowControlActionForButtonType:sender: says the button's own click
 // sent the action: then it zooms (-zoom:) or fills the screen (-_zoomFill:), following the "Double-click a window's
-// title bar" setting (+_shouldZoomOnDoubleClick). Take that Option path whenever the window is not in full screen; in
-// full screen, the button still exits it. The validation reads and clears a flag the click sets
-// (-_setWindowActionInitiatedFromValidButton:), so when it fails, the original goes on to full screen, as with Option.
+// title bar" setting (+_shouldZoomOnDoubleClick). Swap the two: without Option, take the Option path whenever the
+// window is not in full screen; with Option, enter full screen (-toggleFullScreen:). In full screen, the button still
+// exits it. The validation reads and clears a flag the click sets (-_setWindowActionInitiatedFromValidButton:), so when
+// it fails, the original goes on to full screen, as with Option.
 // The button's glyph comes from -[_NSThemeWidgetCell widgetType]: 4 (full screen arrows) for such a window, outside
-// full screen, unless +[NSEvent modifierFlags] has Option, then 2 (zoom). Return 2 there too.
+// full screen, unless +[NSEvent modifierFlags] has Option, then 2 (zoom). Swap those too.
 static LNOverride* LNOverrideMakeGreenButtonEnlarges(void)
 {
 	Class cellClass = NSClassFromString(@"_NSThemeWidgetCell");
@@ -224,7 +225,11 @@ static LNOverride* LNOverrideMakeGreenButtonEnlarges(void)
 		method_setImplementation(actionMethod, imp_implementationWithBlock(^(NSWindow* _self, id sender) {
 			if(weakOverride.isEnabled && _self._zoomButtonIsFullScreenButton && !_self._inFullScreen && [_self _validateWindowControlActionForButtonType:NSWindowZoomButton sender:sender])
 			{
-				if(NSWindow._shouldZoomOnDoubleClick)
+				if((NSApp.currentEvent.modifierFlags & NSEventModifierFlagOption) != 0)
+				{
+					[_self toggleFullScreen:sender];
+				}
+				else if(NSWindow._shouldZoomOnDoubleClick)
 				{
 					[_self zoom:sender];
 				}
@@ -242,9 +247,10 @@ static LNOverride* LNOverrideMakeGreenButtonEnlarges(void)
 		NSInteger (*origWidgetType)(id, SEL) = (void*)method_getImplementation(widgetTypeMethod);
 		method_setImplementation(widgetTypeMethod, imp_implementationWithBlock(^NSInteger(NSButtonCell* _self) {
 			NSInteger widgetType = origWidgetType(_self, widgetTypeSel);
-			if(widgetType == 4 && weakOverride.isEnabled && !_self._realWindow._inFullScreen)
+			NSWindow* window = _self._realWindow;
+			if((widgetType == 2 || widgetType == 4) && weakOverride.isEnabled && window._zoomButtonIsFullScreenButton && !window._inFullScreen)
 			{
-				return 2;
+				return (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0 ? 4 : 2;
 			}
 
 			return widgetType;
