@@ -1534,6 +1534,47 @@ static void LNPrivacySettingsInstallLegacyAccessibility(void)
 	}
 }
 
+// With AMFI off (amfi_get_out_of_my_way=1), the kernel marks every process as a platform binary. When an app asks for
+// access, such as to the camera, tccd refuses without showing an alert if the app has that mark but isn't signed by Apple.
+// Hide the mark from tccd while it decides whether to show an alert, so these apps go through the checks they would with
+// AMFI on. Only that decision is affected: the user still allows or denies, and tccd's other uses of the mark see it.
+static _Thread_local NSUInteger LNTCCPromptingPolicyDepth;
+
+static void LNTCCInstallPrompts(void)
+{
+	SEL policySel = NSSelectorFromString(@"promptingPolicyForIdentity:accessingService:withAttributionChain:");
+	SEL deriveSel = NSSelectorFromString(@"deriveWithAttributionChain:platformBinaryFromApple:signingStatus:entitlements:");
+	Method policy = class_getInstanceMethod(NSClassFromString(@"TCCDPlatformMacOS"), policySel);
+	Method derive = class_getInstanceMethod(NSClassFromString(@"TCCDAccessIdentity"), deriveSel);
+	if(policy == NULL || strcmp(method_getTypeEncoding(policy), "q40@0:8@16@24@32") != 0 ||
+	   derive == NULL || strcmp(method_getTypeEncoding(derive), "B48@0:8@16^B24^I32^@40") != 0)
+	{
+		os_log_error(OS_LOG_DEFAULT, "Extensions: tccd's prompting policy methods not found");
+		return;
+	}
+
+	NSInteger (*origPolicy)(id, SEL, id, id, id) = (void*)method_getImplementation(policy);
+	method_setImplementation(policy, imp_implementationWithBlock(^NSInteger(id _self, id identity, id service, id attributionChain) {
+		LNTCCPromptingPolicyDepth++;
+		NSInteger rv = origPolicy(_self, policySel, identity, service, attributionChain);
+		LNTCCPromptingPolicyDepth--;
+
+		return rv;
+	}));
+
+	BOOL (*origDerive)(id, SEL, id, BOOL*, uint32_t*, id __autoreleasing*) = (void*)method_getImplementation(derive);
+	method_setImplementation(derive, imp_implementationWithBlock(^BOOL(id _self, id attributionChain, BOOL* platformBinaryFromApple, uint32_t* signingStatus, id __autoreleasing* entitlements) {
+		BOOL rv = origDerive(_self, deriveSel, attributionChain, platformBinaryFromApple, signingStatus, entitlements);
+		if(rv && LNTCCPromptingPolicyDepth > 0 && !*platformBinaryFromApple)
+		{
+			const uint32_t platformBinary = 0x04000000; // CS_PLATFORM_BINARY
+			*signingStatus &= ~platformBinary;
+		}
+
+		return rv;
+	}));
+}
+
 @protocol LNUNCUserNotificationConfiguration <NSObject>
 
 @property (nonatomic, readonly, nullable) NSString* iconPath;
@@ -1663,6 +1704,11 @@ static void LNStart(void)
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.settings.PrivacySecurity.extension"])
 	{
 		LNPrivacySettingsInstallLegacyAccessibility();
+	}
+
+	if([NSProcessInfo.processInfo.processName isEqualToString:@"tccd"])
+	{
+		LNTCCInstallPrompts();
 	}
 
 	if([NSProcessInfo.processInfo.processName isEqualToString:@"screencapture"])

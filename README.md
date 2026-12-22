@@ -106,6 +106,10 @@ These are always on.
 - **User notification alerts.** In alerts shown by UserNotificationCenter, the first button is drawn as destructive (red), and the alert becomes the key window, in front of other windows.
 - **Local network access is allowed without asking.** The "Allow … to find devices on local networks?" alert is answered with Allow without being shown, and the answer is saved as if you had clicked Allow. Turning an app off in System Settings → Privacy & Security → Local Network still works. Removing an app there makes it ask again, and that is answered with Allow too.
 
+### Privacy alerts
+
+- **Privacy alerts show with AMFI off.** With AMFI off (`amfi_get_out_of_my_way=1`), the kernel marks every app as part of macOS. macOS refused requests from apps not signed by Apple, such as for the camera or microphone, without showing the alert. The alert now shows, and you allow or deny as usual. Permissions that the system-wide `tccd` handles, such as Input Monitoring, are still refused without an alert.
+
 ### System Settings
 
 - **The Accessibility pane from before macOS 27.4.** Privacy & Security → Accessibility is a list of apps with switches again, in place of System & App Protection Override with its review sheet, and the separate Accessibility pane for assistive apps. Only the interface changes: macOS enforces access as before. Per-app access can't be seen or changed in this pane.
