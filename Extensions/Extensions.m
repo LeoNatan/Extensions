@@ -1461,6 +1461,79 @@ static void LNClaudeTrustAddImage(const struct mach_header* mh, intptr_t slide)
 	LNPatchReturnTrue(fn);
 }
 
+// System Settings' Privacy & Security extension builds its list from TCCServiceList.plist. An entry is either the name of
+// a custom service class, or a description of a generic service: an app list with switches, + and −. macOS 27.4 replaced
+// Accessibility's generic entry with two classes: TCCServiceAccessibility ("System & App Protection Override", with the
+// review sheet and per-app access) and TCCServiceAccessibilityApps ("Accessibility", which only lists assistive apps).
+// Put the generic entry back in place of the two. This changes only the interface: TCC keeps enforcing all its services.
+static NSArray* LNPrivacySettingsServiceList(NSArray* services)
+{
+	NSUInteger index = [services indexOfObjectPassingTest:^BOOL(NSDictionary* service, NSUInteger idx, BOOL* stop) {
+		return [service isKindOfClass:NSDictionary.class] && [service[@"serviceClass"] isEqual:@"TCCServiceAccessibility"];
+	}];
+	if(index == NSNotFound)
+	{
+		return services;
+	}
+
+	NSMutableArray* rv = [services mutableCopy];
+	rv[index] = @{
+		@"requiresAdmin": @YES,
+		@"revealElementKeyName": @"Privacy_Accessibility",
+		@"serviceIcon-shared": @"com.apple.graphic-icon.accessibility",
+		@"serviceName": @"ACCESSIBILITY",
+		@"supportsAddDeleteAction": @YES,
+		@"tcc": @"kTCCServiceAccessibility",
+	};
+	[rv removeObject:@{@"serviceClass": @"TCCServiceAccessibilityApps"}];
+
+	return rv;
+}
+
+// An initializer: it consumes self and returns a retained object, which a block can't declare for its self.
+static NSArray* (*LNPrivacySettingsOrigInitWithContentsOfFile)(__attribute__((ns_consumed)) NSArray*, SEL, NSString*) NS_RETURNS_RETAINED;
+
+static NSArray* LNPrivacySettingsInitWithContentsOfFile(__attribute__((ns_consumed)) NSArray* self, SEL _cmd, NSString* path) NS_RETURNS_RETAINED
+{
+	NSArray* rv = LNPrivacySettingsOrigInitWithContentsOfFile(self, _cmd, path);
+	if(![path.lastPathComponent isEqualToString:@"TCCServiceList.plist"])
+	{
+		return rv;
+	}
+
+	return LNPrivacySettingsServiceList(rv);
+}
+
+static void LNPrivacySettingsInstallLegacyAccessibility(void)
+{
+	{
+		Method m = class_getInstanceMethod(object_getClass([NSArray alloc]), @selector(initWithContentsOfFile:));
+		if(m == NULL)
+		{
+			return;
+		}
+
+		LNPrivacySettingsOrigInitWithContentsOfFile = (void*)method_getImplementation(m);
+		method_setImplementation(m, (IMP)LNPrivacySettingsInitWithContentsOfFile);
+	}
+
+	// The generic service's title is the string for its serviceName, which now says "System & App Protection Override".
+	// Its other strings (ACCESSIBILITY_SUMMARY, ACCESSIBILITY_EMPTY_APP_LIST) are still the ones from before.
+	{
+		SEL sel = @selector(localizedStringForKey:value:table:);
+		Method m = class_getInstanceMethod(NSBundle.class, sel);
+		NSString* (*orig)(id, SEL, NSString*, NSString*, NSString*) = (void*)method_getImplementation(m);
+		method_setImplementation(m, imp_implementationWithBlock(^(NSBundle* _self, NSString* key, NSString* value, NSString* table) {
+			if([key isEqualToString:@"ACCESSIBILITY"] && _self == NSBundle.mainBundle)
+			{
+				key = @"ACCESSIBILITY_APPS";
+			}
+
+			return orig(_self, sel, key, value, table);
+		}));
+	}
+}
+
 @protocol LNUNCUserNotificationConfiguration <NSObject>
 
 @property (nonatomic, readonly, nullable) NSString* iconPath;
@@ -1585,6 +1658,11 @@ static void LNStart(void)
 	{
 		LNKeychainAccessDropOpenAuthentication();
 		LNKeychainAccessInstallPreviewCertificates();
+	}
+
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.settings.PrivacySecurity.extension"])
+	{
+		LNPrivacySettingsInstallLegacyAccessibility();
 	}
 
 	if([NSProcessInfo.processInfo.processName isEqualToString:@"screencapture"])
