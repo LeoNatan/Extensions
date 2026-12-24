@@ -8,6 +8,12 @@
 
 /* Begin PBXFileReference section */
 		397E30912CD833E600B24A65 /* Extensions.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Extensions.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		397E30A22EFC000000B24A65 /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
+		397E30A32EFC000000B24A65 /* com.LeoNatan.Extensions_WindowsServer_FB26102799.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.LeoNatan.Extensions_WindowsServer_FB26102799.plist; sourceTree = "<group>"; };
+		397E30A42EFC000000B24A65 /* com.LeoNatan.Inject.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.LeoNatan.Inject.plist; sourceTree = "<group>"; };
+		397E30A52EFC000000B24A65 /* inject.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = inject.sh; sourceTree = "<group>"; };
+		397E30A62EFC000000B24A65 /* install.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = install.sh; sourceTree = "<group>"; };
+		397E30A72EFC000000B24A65 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -29,6 +35,16 @@
 			path = Extensions;
 			sourceTree = "<group>";
 		};
+		397E30A02EFC000000B24A65 /* Extensions_WindowsServer_FB26102799 */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Extensions_WindowsServer_FB26102799;
+			sourceTree = "<group>";
+		};
+		397E30A12EFC000000B24A65 /* Inject */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Inject;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -46,6 +62,14 @@
 			isa = PBXGroup;
 			children = (
 				397E30932CD833E600B24A65 /* Extensions */,
+				397E30A02EFC000000B24A65 /* Extensions_WindowsServer_FB26102799 */,
+				397E30A12EFC000000B24A65 /* Inject */,
+				397E30A22EFC000000B24A65 /* .gitignore */,
+				397E30A32EFC000000B24A65 /* com.LeoNatan.Extensions_WindowsServer_FB26102799.plist */,
+				397E30A42EFC000000B24A65 /* com.LeoNatan.Inject.plist */,
+				397E30A52EFC000000B24A65 /* inject.sh */,
+				397E30A62EFC000000B24A65 /* install.sh */,
+				397E30A72EFC000000B24A65 /* README.md */,
 				397E30922CD833E600B24A65 /* Products */,
 			);
 			sourceTree = "<group>";

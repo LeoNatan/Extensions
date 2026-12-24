@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.LeoNatan.Extensions_WindowsServer_FB26102799</string>
+	<!-- install.sh fills in the arguments: the binary and the uid. -->
+	<key>ProgramArguments</key>
+	<array/>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- It exits with 0 when this macOS version doesn't have the bug or has different code, and there's nothing to wait for. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/var/log/com.LeoNatan.Extensions_WindowsServer_FB26102799.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/com.LeoNatan.Extensions_WindowsServer_FB26102799.log</string>
+</dict>
+</plist>

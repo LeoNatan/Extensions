@@ -28,6 +28,7 @@ After changing the code, run `./install.sh` from the clone.
 - Installs the dylib at `~/Extensions`. It writes a new file and renames it over the old one, because overwriting the file in place gets newly launched processes killed for an invalid code signature.
 - Copies `inject.sh` to `~/Extensions-Inject.sh`.
 - Installs the `com.LeoNatan.Inject` LaunchDaemon, which sets the variables at every login, and asks for your password to do so. A LaunchAgent would run seconds into the login, after the Dock, Finder, login items and restored apps have launched without the dylib. The daemon runs as root from boot, and sets the variables in the new login session as soon as loginwindow creates it, before those launch. Then it restarts any of the agents listed below that launched first anyway. It logs to `/var/log/com.LeoNatan.Inject.log`. Its helper, built from `Inject/main.c`, and its copy of `inject.sh` are in `/Library/PrivilegedHelperTools`.
+- Builds `Extensions_WindowsServer_FB26102799/main.c`, installs it at `~/Extensions_WindowsServer_FB26102799` and runs it. It patches WindowServer; see [WindowServer](#windowserver). It also installs the `com.LeoNatan.Extensions_WindowsServer_FB26102799` LaunchDaemon, which does the same at every login, from a copy in `/Library/PrivilegedHelperTools`. It logs to `/var/log/com.LeoNatan.Extensions_WindowsServer_FB26102799.log`.
 - Runs the script. It sets `DYLD_INSERT_LIBRARIES` and `__XPC_DYLD_INSERT_LIBRARIES` with `launchctl setenv`. Apps' own XPC services, such as the open/save panel service, start with a clean environment; xpcproxy passes them the app's `__XPC_`-prefixed variables without the prefix, which is how the dylib reaches them. The script then restarts the agents that run all the time, so they load the new dylib: MenuBarAgent, Control Center, Notification Center, Finder, Dock, SystemUIServer, AXVisualSupportAgent, TextInputSwitcher, UserNotificationCenter and iconservicesagent.
 
 Other apps pick up the new dylib the next time they launch.
@@ -113,6 +114,10 @@ These are always on.
 ### System Settings
 
 - **The Accessibility pane from before macOS 27.4.** Privacy & Security → Accessibility is a list of apps with switches again, in place of System & App Protection Override with its review sheet, and the separate Accessibility pane for assistive apps. Only the interface changes: macOS enforces access as before. Per-app access can't be seen or changed in this pane.
+
+### WindowServer
+
+- **No leaked windows with Appearance set to Auto (FB26102799).** Each time the displays woke, WindowServer created an invisible "Packages Display … Shield" window for every display and never released it, so they piled up until logout. It no longer creates them. WindowServer's sandbox keeps the dylib out, so a separate binary patches the running WindowServer, in memory only. If WindowServer's code isn't what the patch expects, nothing is patched. Windows that leaked before the patch stay until you log out.
 
 ### Xcode
 
