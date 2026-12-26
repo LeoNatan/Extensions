@@ -76,6 +76,7 @@ These are always on.
 - **Toolbar items stay put.** Some toolbar buttons share one glass background, such as New Tab and Tab Overview. When a button appears or disappears in such a group (like the temporary Downloads button), the other buttons used to jump sideways and slide back. They now stay put, and the glass grows or shrinks around them.
 - **Bookmarks menu favicons keep their size.** After typing in the address bar, icons in the Bookmarks menu were drawn at the size of the address bar's suggestions. They now stay at menu size.
 - **Faster launch with many extensions.** At every launch, Safari checked the code signature of every extension and, once per extension, of its whole app, reading every file of each. With several ad blockers and a password manager, that was about 2 GB and over a second before the first window. Safari still checks each signature, its certificate and revocation, but no longer reads the extension's files.
+- **Export certificates.** In the certificate sheet, the **Export** button saves the certificate shown as a PEM, DER or PKCS #7 file. PEM and PKCS #7 files can include its certificate chain, without the root if it comes with macOS. Right-clicking any certificate in the list has the same command.
 
 ### Terminal
 
@@ -85,7 +86,7 @@ These are always on.
 ### Keychain Access
 
 - **Opens without a Touch ID or password prompt.** Keychain Access asks for Touch ID or your password before showing its main window; that prompt is skipped. Revealing a saved password still asks.
-- **Certificates open in a preview window.** Opening a certificate shows it in a Quick Look window with an **Install** button, instead of importing it right away. Keychains and PKCS #12 files are imported as before.
+- **Certificates open in a preview window.** Opening a certificate, PKCS #7 or PKCS #12 file shows its certificates in a window with an **Install** button, instead of importing them right away. If the file has more than one certificate, the window lists them all, each under its issuer. PKCS #12 files ask for their password first. Keychains, and files with no certificate to show, are opened as before.
 
 ### Screenshots
 

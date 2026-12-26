@@ -19,8 +19,8 @@
 #import <libkern/OSCacheControl.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Security/Security.h>
+#import "LNCertificates.h"
 
 
 @interface NSImage ()
@@ -952,183 +952,6 @@ static void LNFinderListInstallKeepFirstGroupRowHidden(void)
 	}
 }
 
-// Opening a certificate file (Finder double-click, open, Quick Look's "Open with Keychain Access") hands it to Keychain
-// Access, which imports it: -[KeychainApp application:openFiles:] keeps the paths and, once launched, passes them to
-// -[KeychainApp processPassedInFiles:]; on launch, the kept paths go there too. Show each certificate in a window of its
-// own instead, with Quick Look's preview (QLPreviewView) and an Install button that passes the file on as before. Other
-// files (keychains, PKCS #12 archives) go on directly. Keychain Access doesn't link Quartz, so load it here, and only
-// here, rather than linking it into every process.
-@protocol LNQuickLookPreviewView <NSObject>
-
-- (instancetype)initWithFrame:(NSRect)frame style:(NSInteger)style;
-
-@property (strong) id previewItem;
-
-- (void)close;
-
-@end
-
-@interface LNCertificateWindowController : NSWindowController <NSWindowDelegate>
-
-@property (nonatomic, readonly) NSString* path;
-
-@end
-
-static NSMutableArray<LNCertificateWindowController*>* LNKeychainAccessCertificateWindowControllers;
-static Class LNKeychainAccessPreviewViewClass;
-static void (^LNKeychainAccessInstallFile)(NSString* path);
-
-@implementation LNCertificateWindowController
-{
-	NSView<LNQuickLookPreviewView>* _previewView;
-}
-
-- (instancetype)initWithPath:(NSString*)path
-{
-	NSURL* url = [NSURL fileURLWithPath:path];
-
-	// The size Security.qlgenerator asks for (QLPreviewWidth, QLPreviewHeight).
-	NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 800) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:YES];
-	window.releasedWhenClosed = NO;
-	window.title = url.lastPathComponent;
-	window.representedURL = url;
-
-	self = [super initWithWindow:window];
-	if(self)
-	{
-		_path = path.copy;
-		window.delegate = self;
-
-		_previewView = [[LNKeychainAccessPreviewViewClass alloc] initWithFrame:NSZeroRect style:0];
-		_previewView.translatesAutoresizingMaskIntoConstraints = NO;
-		_previewView.previewItem = url;
-
-		NSButton* installButton = [NSButton buttonWithTitle:@"Install" target:self action:@selector(install:)];
-		installButton.translatesAutoresizingMaskIntoConstraints = NO;
-
-		NSView* contentView = window.contentView;
-		[contentView addSubview:_previewView];
-		[contentView addSubview:installButton];
-
-		[NSLayoutConstraint activateConstraints:@[
-			[_previewView.topAnchor constraintEqualToAnchor:contentView.topAnchor],
-			[_previewView.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor],
-			[_previewView.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor],
-			[installButton.topAnchor constraintEqualToAnchor:_previewView.bottomAnchor constant:12],
-			[installButton.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor constant:-20],
-			[installButton.bottomAnchor constraintEqualToAnchor:contentView.bottomAnchor constant:-12],
-		]];
-	}
-
-	return self;
-}
-
-- (void)install:(id)sender
-{
-	LNKeychainAccessInstallFile(self.path);
-}
-
-- (void)windowWillClose:(NSNotification*)notification
-{
-	[_previewView close];
-	[LNKeychainAccessCertificateWindowControllers removeObject:self];
-}
-
-@end
-
-static BOOL LNKeychainAccessIsCertificate(NSURL* url)
-{
-	UTType* type = nil;
-	[url getResourceValue:&type forKey:NSURLContentTypeKey error:NULL];
-
-	return [type conformsToType:[UTType typeWithIdentifier:@"public.x509-certificate"]] ||
-	[type conformsToType:[UTType typeWithIdentifier:@"public.x509-printable-encoded-archive"]];
-}
-
-static void LNKeychainAccessInstallPreviewCertificates(void)
-{
-	Class cls = NSClassFromString(@"KeychainApp");
-	SEL sel = NSSelectorFromString(@"processPassedInFiles:");
-	Method m = class_getInstanceMethod(cls, sel);
-	if(m == NULL || dlopen("/System/Library/Frameworks/Quartz.framework/Quartz", RTLD_LAZY) == NULL)
-	{
-		return;
-	}
-
-	LNKeychainAccessPreviewViewClass = NSClassFromString(@"QLPreviewView");
-	if(LNKeychainAccessPreviewViewClass == nil)
-	{
-		return;
-	}
-
-	LNKeychainAccessCertificateWindowControllers = [NSMutableArray new];
-
-	void (*orig)(id, SEL, NSArray<NSString*>*) = (void*)method_getImplementation(m);
-	LNKeychainAccessInstallFile = ^(NSString* path) {
-		orig(NSApp, sel, @[path]);
-	};
-
-	__block NSPoint cascadePoint = NSZeroPoint;
-	method_setImplementation(m, imp_implementationWithBlock(^(NSApplication* _self, NSArray<NSString*>* files) {
-		NSMutableArray<NSString*>* certificates = [NSMutableArray new];
-		NSMutableArray<NSString*>* others = [NSMutableArray new];
-		for(NSString* file in files)
-		{
-			if(LNKeychainAccessIsCertificate([NSURL fileURLWithPath:file]))
-			{
-				[certificates addObject:file];
-			}
-			else
-			{
-				[others addObject:file];
-			}
-		}
-
-		if(others.count > 0 || certificates.count == 0)
-		{
-			orig(_self, sel, others);
-		}
-
-		if(certificates.count == 0)
-		{
-			return;
-		}
-
-		// On launch, the paths come before the main window is ordered in, which would cover the windows.
-		dispatch_async(dispatch_get_main_queue(), ^{
-			[_self activate];
-
-			for(NSString* path in certificates)
-			{
-				LNCertificateWindowController* controller = nil;
-				for(LNCertificateWindowController* existing in LNKeychainAccessCertificateWindowControllers)
-				{
-					if([existing.path isEqualToString:path])
-					{
-						controller = existing;
-						break;
-					}
-				}
-
-				if(controller == nil)
-				{
-					controller = [[LNCertificateWindowController alloc] initWithPath:path];
-					// The first window is centered; the others cascade from it.
-					if(LNKeychainAccessCertificateWindowControllers.count == 0)
-					{
-						[controller.window center];
-						cascadePoint = NSMakePoint(NSMinX(controller.window.frame), NSMaxY(controller.window.frame));
-					}
-					cascadePoint = [controller.window cascadeTopLeftFromPoint:cascadePoint];
-					[LNKeychainAccessCertificateWindowControllers addObject:controller];
-				}
-
-				[controller showWindow:nil];
-			}
-		});
-	}));
-}
-
 // Keychain Access authenticates the user before it opens its main window: it evaluates LAPolicyDeviceOwnerAuthentication
 // through -[LAContext evaluatePolicy:options:reply:], passing the reason "Keychain Access is trying to access information
 // saved in your keychains.", and quits if it fails. Approve that one evaluation, so the window opens without a password
@@ -1685,6 +1508,8 @@ static void LNStart(void)
 				}));
 			}
 		}
+
+		LNCertificatesInstallSafariExport();
 	}
 
 	// Finder sets a represented URL on its browser windows (for the proxy icon), and
@@ -1730,7 +1555,7 @@ static void LNStart(void)
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.keychainaccess"])
 	{
 		LNKeychainAccessDropOpenAuthentication();
-		LNKeychainAccessInstallPreviewCertificates();
+		LNCertificatesInstallKeychainAccessPreview();
 	}
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.settings.PrivacySecurity.extension"])
