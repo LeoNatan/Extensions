@@ -1575,6 +1575,38 @@ static void LNTCCInstallPrompts(void)
 	}));
 }
 
+// BackgroundTaskManagementAgent posts "Multiple Extensions Added", "… Extension Added", "Multiple Items Added" and the other
+// Login Items & Extensions notifications, all with this method. Report them as posted without posting them, so that
+// backgroundtaskmanagementd marks the items as notified, as usual. The exception is the approval category: it asks whether
+// to allow a daemon, which doesn't run until it's answered, so it's still posted.
+static void LNBackgroundTaskManagementInstallNoNotifications(void)
+{
+	Class cls = NSClassFromString(@"UNUserNotificationCenter");
+	SEL sel = NSSelectorFromString(@"addNotificationRequest:withCompletionHandler:");
+	Method m = class_getInstanceMethod(cls, sel);
+	if(m == NULL)
+	{
+		return;
+	}
+
+	void (*orig)(id, SEL, id, void (^)(NSError*)) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^(id _self, id request, void (^completionHandler)(NSError*)) {
+		if([[request valueForKeyPath:@"content.categoryIdentifier"] isEqual:@"com.apple.BackgroundTaskManagement.approval"])
+		{
+			orig(_self, sel, request, completionHandler);
+
+			return;
+		}
+
+		if(completionHandler != nil)
+		{
+			dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+				completionHandler(nil);
+			});
+		}
+	}));
+}
+
 @protocol LNUNCUserNotificationConfiguration <NSObject>
 
 @property (nonatomic, readonly, nullable) NSString* iconPath;
@@ -1709,6 +1741,11 @@ static void LNStart(void)
 	if([NSProcessInfo.processInfo.processName isEqualToString:@"tccd"])
 	{
 		LNTCCInstallPrompts();
+	}
+
+	if([NSProcessInfo.processInfo.processName isEqualToString:@"BackgroundTaskManagementAgent"])
+	{
+		LNBackgroundTaskManagementInstallNoNotifications();
 	}
 
 	if([NSProcessInfo.processInfo.processName isEqualToString:@"screencapture"])

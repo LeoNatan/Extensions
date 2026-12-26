@@ -29,7 +29,7 @@ After changing the code, run `./install.sh` from the clone.
 - Copies `inject.sh` to `~/Extensions-Inject.sh`.
 - Installs the `com.LeoNatan.Inject` LaunchDaemon, which sets the variables at every login, and asks for your password to do so. A LaunchAgent would run seconds into the login, after the Dock, Finder, login items and restored apps have launched without the dylib. The daemon runs as root from boot, and sets the variables in the new login session as soon as loginwindow creates it, before those launch. Then it restarts any of the agents listed below that launched first anyway. It logs to `/var/log/com.LeoNatan.Inject.log`. Its helper, built from `Inject/main.c`, and its copy of `inject.sh` are in `/Library/PrivilegedHelperTools`.
 - Builds `Extensions_WindowsServer_FB26102799/main.c`, installs it at `~/Extensions_WindowsServer_FB26102799` and runs it. It patches WindowServer; see [WindowServer](#windowserver). It also installs the `com.LeoNatan.Extensions_WindowsServer_FB26102799` LaunchDaemon, which does the same at every login, from a copy in `/Library/PrivilegedHelperTools`. It logs to `/var/log/com.LeoNatan.Extensions_WindowsServer_FB26102799.log`.
-- Runs the script. It sets `DYLD_INSERT_LIBRARIES` and `__XPC_DYLD_INSERT_LIBRARIES` with `launchctl setenv`. Apps' own XPC services, such as the open/save panel service, start with a clean environment; xpcproxy passes them the app's `__XPC_`-prefixed variables without the prefix, which is how the dylib reaches them. The script then restarts the agents that run all the time, so they load the new dylib: MenuBarAgent, Control Center, Notification Center, Finder, Dock, SystemUIServer, AXVisualSupportAgent, TextInputSwitcher, UserNotificationCenter and iconservicesagent.
+- Runs the script. It sets `DYLD_INSERT_LIBRARIES` and `__XPC_DYLD_INSERT_LIBRARIES` with `launchctl setenv`. Apps' own XPC services, such as the open/save panel service, start with a clean environment; xpcproxy passes them the app's `__XPC_`-prefixed variables without the prefix, which is how the dylib reaches them. The script then restarts the agents that run all the time, so they load the new dylib: MenuBarAgent, Control Center, Notification Center, Finder, Dock, SystemUIServer, AXVisualSupportAgent, TextInputSwitcher, UserNotificationCenter, iconservicesagent, tccd and BackgroundTaskManagementAgent.
 
 Other apps pick up the new dylib the next time they launch.
 
@@ -106,6 +106,10 @@ These are always on.
 
 - **User notification alerts.** In alerts shown by UserNotificationCenter, the first button is drawn as destructive (red), and the alert becomes the key window, in front of other windows.
 - **Local network access is allowed without asking.** The "Allow … to find devices on local networks?" alert is answered with Allow without being shown, and the answer is saved as if you had clicked Allow. Turning an app off in System Settings → Privacy & Security → Local Network still works. Removing an app there makes it ask again, and that is answered with Allow too.
+
+### Login Items & Extensions
+
+- **No notifications about added items.** "Multiple Extensions Added", "Login Item Added", "App Background Activity" and the other notifications about apps adding extensions, login items and background items are no longer shown. The items are added as before, and are listed in System Settings → General → Login Items & Extensions. The notification that asks whether to allow a daemon still shows, since the daemon doesn't run until you answer.
 
 ### Privacy alerts
 

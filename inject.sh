@@ -1,6 +1,6 @@
 #!/bin/zsh
 # The agents that run all the time, and so only load a new dylib when restarted.
-agents=(com.apple.MenuBarAgent com.apple.controlcenter com.apple.notificationcenterui.agent com.apple.Finder com.apple.Dock.agent com.apple.SystemUIServer.agent com.apple.accessibility.AXVisualSupportAgent com.apple.TextInputSwitcher com.apple.UserNotificationCenterAgent com.apple.iconservices.iconservicesagent com.apple.tccd)
+agents=(com.apple.MenuBarAgent com.apple.controlcenter com.apple.notificationcenterui.agent com.apple.Finder com.apple.Dock.agent com.apple.SystemUIServer.agent com.apple.accessibility.AXVisualSupportAgent com.apple.TextInputSwitcher com.apple.UserNotificationCenterAgent com.apple.iconservices.iconservicesagent com.apple.tccd com.apple.backgroundtaskmanagement.agent)
 
 # inject.sh --missing <uid>: the com.LeoNatan.Inject daemon runs this, as root, from the copy install.sh places next to the
 # daemon's helper, once it has set the variables in a new login session. It restarts only the agents that launched before
