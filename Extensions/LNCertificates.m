@@ -15,6 +15,8 @@
 // clicked certificate to a file, and a button next to OK that does the same for the certificate shown below the list. The
 // panel can list two chains, with header and separator rows; -_rowAt: tells what a row is, and each chain has its own
 // models.
+// The models are SFCertificateDisplayData objects since macOS 27.4, and SFCertificateData objects before it, which the
+// panel and its certificate view return from methods with other names.
 typedef struct
 {
 	NSInteger kind;
@@ -27,6 +29,7 @@ static const NSInteger LNCertificatePanelRowKindCertificate = 2;
 @protocol LNCertificateDisplayData <NSObject>
 
 @property (readonly) NSString* title;
+@property (readonly) NSString* certTitle; // Before macOS 27.4
 @property (readonly) SecCertificateRef certificate;
 @property SecTrustRef trust;
 
@@ -35,6 +38,7 @@ static const NSInteger LNCertificatePanelRowKindCertificate = 2;
 @protocol LNCertificateView <NSObject>
 
 - (id<LNCertificateDisplayData>)_certificateDisplayData;
+- (id<LNCertificateDisplayData>)_certificateData; // Before macOS 27.4
 
 @end
 
@@ -47,6 +51,7 @@ static const NSInteger LNCertificatePanelRowKindCertificate = 2;
 - (void)setAlternateButtonTitle:(NSString*)title;
 - (LNCertificatePanelRow)_rowAt:(NSInteger)row;
 - (id<LNCertificateDisplayData>)_modelAtIndex:(NSInteger)index;
+- (id<LNCertificateDisplayData>)_dataAtIndex:(NSInteger)index; // Before macOS 27.4
 - (id<LNCertificateDisplayData>)_qwacDataAtChainRow:(NSInteger)row;
 
 @end
@@ -184,7 +189,12 @@ static const LNCertificateExportFormat LNCertificateExportFormats[] = {
 		return nil;
 	}
 
-	return row.isQWAC ? [_panel _qwacDataAtChainRow:row.chainRow] : [_panel _modelAtIndex:row.chainRow];
+	if(row.isQWAC)
+	{
+		return [_panel _qwacDataAtChainRow:row.chainRow];
+	}
+
+	return [_panel respondsToSelector:@selector(_modelAtIndex:)] ? [_panel _modelAtIndex:row.chainRow] : [_panel _dataAtIndex:row.chainRow];
 }
 
 // The certificate, followed by the ones above it in its chain, up to the root. A root that comes with the system is left
@@ -239,7 +249,8 @@ static const LNCertificateExportFormat LNCertificateExportFormats[] = {
 
 - (void)_exportShownCertificate:(NSButton*)sender
 {
-	[self _export:_panel._certView._certificateDisplayData];
+	id<LNCertificateView> certView = _panel._certView;
+	[self _export:[certView respondsToSelector:@selector(_certificateDisplayData)] ? certView._certificateDisplayData : certView._certificateData];
 }
 
 - (void)_export:(id<LNCertificateDisplayData>)model
@@ -257,7 +268,8 @@ static const LNCertificateExportFormat LNCertificateExportFormats[] = {
 
 	NSSavePanel* savePanel = [NSSavePanel savePanel];
 	optionsViewController.savePanel = savePanel;
-	savePanel.nameFieldStringValue = [model.title stringByAppendingPathExtension:optionsViewController.format.filenameExtension];
+	NSString* title = [model respondsToSelector:@selector(title)] ? model.title : model.certTitle;
+	savePanel.nameFieldStringValue = [title stringByAppendingPathExtension:optionsViewController.format.filenameExtension];
 	savePanel.accessoryView = optionsViewController.view;
 	[savePanel beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
 		if(result != NSModalResponseOK)
@@ -292,7 +304,7 @@ static const LNCertificateExportFormat LNCertificateExportFormats[] = {
 void LNCertificatesInstallSafariExport(void)
 {
 	Class cls = NSClassFromString(@"SFCertificateTrustPanel");
-	for(NSString* name in @[@"_certTable", @"_certView", @"_alternateButton", @"_alternateButtonTitle", @"setAlternateButtonTitle:", @"_rowAt:", @"_modelAtIndex:", @"_qwacDataAtChainRow:"])
+	for(NSString* name in @[@"_certTable", @"_certView", @"_alternateButton", @"_alternateButtonTitle", @"setAlternateButtonTitle:", @"_rowAt:", @"_qwacDataAtChainRow:"])
 	{
 		if([cls instancesRespondToSelector:NSSelectorFromString(name)] == NO)
 		{
@@ -300,7 +312,13 @@ void LNCertificatesInstallSafariExport(void)
 		}
 	}
 
-	if([NSClassFromString(@"SFCertificateView") instancesRespondToSelector:NSSelectorFromString(@"_certificateDisplayData")] == NO)
+	if([cls instancesRespondToSelector:@selector(_modelAtIndex:)] == NO && [cls instancesRespondToSelector:@selector(_dataAtIndex:)] == NO)
+	{
+		return;
+	}
+
+	Class viewClass = NSClassFromString(@"SFCertificateView");
+	if([viewClass instancesRespondToSelector:@selector(_certificateDisplayData)] == NO && [viewClass instancesRespondToSelector:@selector(_certificateData)] == NO)
 	{
 		return;
 	}
@@ -354,7 +372,7 @@ void LNCertificatesInstallSafariExport(void)
 - (NSWindow*)_panel;
 - (NSTableView*)_certTable;
 - (NSArray*)_certificates;
-- (NSArray<id<LNCertificateDisplayData>>*)_certModelArray;
+- (NSArray<id<LNCertificateDisplayData>>*)_certModelArray; // Since macOS 27.4
 - (NSArray<id<LNCertificateDisplayData>>*)_certDataArray;
 - (NSButton*)_defaultButton;
 - (NSButton*)_alternateButton;
@@ -523,7 +541,10 @@ static void (^LNKeychainAccessInstallFile)(NSString* path);
 			return;
 		}
 
-		_certificatePanel._certModelArray[idx].trust = trust;
+		if([_certificatePanel respondsToSelector:@selector(_certModelArray)])
+		{
+			_certificatePanel._certModelArray[idx].trust = trust;
+		}
 		_certificatePanel._certDataArray[idx].trust = trust;
 		CFRelease(trust);
 	}];
@@ -661,7 +682,7 @@ void LNCertificatesInstallKeychainAccessPreview(void)
 	}
 
 	LNKeychainAccessPanelClass = NSClassFromString(@"SFCertificatePanel");
-	for(NSString* name in @[@"_panel", @"_defaultButton", @"_alternateButton", @"_trust", @"_setCertificates:", @"_prepPanel:showGroup:", @"_certTable", @"_certificates", @"_certModelArray", @"_certDataArray"])
+	for(NSString* name in @[@"_panel", @"_defaultButton", @"_alternateButton", @"_trust", @"_setCertificates:", @"_prepPanel:showGroup:", @"_certTable", @"_certificates", @"_certDataArray"])
 	{
 		if([LNKeychainAccessPanelClass instancesRespondToSelector:NSSelectorFromString(name)] == NO)
 		{
