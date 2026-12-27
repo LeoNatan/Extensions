@@ -1430,6 +1430,43 @@ static void LNBackgroundTaskManagementInstallNoNotifications(void)
 	}));
 }
 
+// Pages, Numbers and Keynote have a managed setting, suppressPrompts, that turns off Apple Creator Studio: its prompts,
+// premium content and premium features. They read it from the com.apple.configuration.managed dictionary in the user
+// defaults, where device management puts it, without checking where it came from. Register it as a default, so it's set in
+// these apps without saving anything. Some menu items stay with the setting on, so remove them from the main menu.
+static void LNCreatorStudioRemoveMenuItems(NSMenu* menu)
+{
+	for(NSMenuItem* item in menu.itemArray.copy)
+	{
+		if(item.action == NSSelectorFromString(@"learnAboutAppleCreator:") ||
+		   item.action == NSSelectorFromString(@"showAboutPremiumFeatures:"))
+		{
+			// An item alone between two separators leaves both next to each other, so remove one of them, too.
+			NSInteger index = [menu indexOfItem:item];
+			if(index > 0 && [menu itemAtIndex:index - 1].isSeparatorItem &&
+			   (index == menu.numberOfItems - 1 || [menu itemAtIndex:index + 1].isSeparatorItem))
+			{
+				[menu removeItemAtIndex:index - 1];
+			}
+
+			[menu removeItem:item];
+		}
+		else if(item.submenu != nil)
+		{
+			LNCreatorStudioRemoveMenuItems(item.submenu);
+		}
+	}
+}
+
+static void LNCreatorStudioInstallSuppressed(void)
+{
+	[NSUserDefaults.standardUserDefaults registerDefaults:@{@"com.apple.configuration.managed": @{@"suppressPrompts": @YES}}];
+
+	[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:nil usingBlock:^(NSNotification* notification) {
+		LNCreatorStudioRemoveMenuItems(NSApp.mainMenu);
+	}];
+}
+
 @protocol LNUNCUserNotificationConfiguration <NSObject>
 
 @property (nonatomic, readonly, nullable) NSString* iconPath;
@@ -1556,6 +1593,11 @@ static void LNStart(void)
 	{
 		LNKeychainAccessDropOpenAuthentication();
 		LNCertificatesInstallKeychainAccessPreview();
+	}
+
+	if([@[@"com.apple.Pages", @"com.apple.Numbers", @"com.apple.Keynote"] containsObject:NSBundle.mainBundle.bundleIdentifier ?: @""])
+	{
+		LNCreatorStudioInstallSuppressed();
 	}
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.settings.PrivacySecurity.extension"])

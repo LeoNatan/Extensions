@@ -88,6 +88,10 @@ These are always on.
 - **Opens without a Touch ID or password prompt.** Keychain Access asks for Touch ID or your password before showing its main window; that prompt is skipped. Revealing a saved password still asks.
 - **Certificates open in a preview window.** Opening a certificate, PKCS #7 or PKCS #12 file shows its certificates in a window with an **Install** button, instead of importing them right away. If the file has more than one certificate, the window lists them all, each under its issuer. PKCS #12 files ask for their password first. Keychains, and files with no certificate to show, are opened as before.
 
+### Pages, Numbers and Keynote
+
+- **No Apple Creator Studio.** The subscription's prompts and premium features are turned off, with the setting Apple gives organizations for it (`suppressPrompts`). Nothing is saved in the apps' settings. "Learn About Apple Creator Studio" and "About Premium Features" are removed from the menus. The Content Hub menu items are still there.
+
 ### Screenshots
 
 - **Window screenshots of light glass.** In single-window screenshots (Command-Shift-4, then Space), light glass no longer comes out flat dark gray. A window captured on its own has nothing behind it, so its glass looks as it would over black. The window is now captured a second time over white, and the two captures are combined so the glass looks as it does over white. HDR screenshots are handled too.
