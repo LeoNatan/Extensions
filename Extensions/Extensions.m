@@ -1467,6 +1467,31 @@ static void LNCreatorStudioInstallSuppressed(void)
 	}];
 }
 
+@interface NSWindow ()
+
+- (BOOL)_isAlertWindow;
+
+@end
+
+// The NSConvolutionOverride1 default sets the corner radius of windows. NSAlert centers its help button on the center
+// of the window's corner curve, so with a small radius the button hangs out of the alert, and with a large one it covers
+// the text. Ignore the default in alerts, so they keep AppKit's radius for them.
+static void LNAlertInstallDefaultCornerRadius(void)
+{
+	Class cls = NSClassFromString(@"NSThemeFrame");
+	SEL sel = NSSelectorFromString(@"_convolutionOverride");
+	Method m = class_getInstanceMethod(cls, sel);
+	if(m == NULL || ![NSWindow instancesRespondToSelector:@selector(_isAlertWindow)])
+	{
+		return;
+	}
+
+	CGFloat (*orig)(id, SEL) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^CGFloat(NSView* _self) {
+		return _self.window._isAlertWindow ? 0 : orig(_self, sel);
+	}));
+}
+
 @protocol LNUNCUserNotificationConfiguration <NSObject>
 
 @property (nonatomic, readonly, nullable) NSString* iconPath;
@@ -1576,6 +1601,8 @@ static void LNStart(void)
 
 		LNFinderSidebarInstallCustomFolderSymbols(NSClassFromString(@"TSidebarViewController"), NSClassFromString(@"TSidebarItemCell"));
 	}
+
+	LNAlertInstallDefaultCornerRadius();
 
 	LNSavePanelInstallCustomFolderSymbols();
 

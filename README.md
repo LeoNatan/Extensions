@@ -110,6 +110,7 @@ These are always on.
 
 ### Alerts
 
+- **Alerts keep their corner radius.** The `NSConvolutionOverride1` default sets the corner radius of windows, but alerts now ignore it and keep AppKit's 26 points. Their help button is placed by the corner radius, so with a small one it hung out of the window, and with a large one it covered the text.
 - **User notification alerts.** In alerts shown by UserNotificationCenter, the first button is drawn as destructive (red), and the alert becomes the key window, in front of other windows.
 - **Local network access is allowed without asking.** The "Allow … to find devices on local networks?" alert is answered with Allow without being shown, and the answer is saved as if you had clicked Allow. Turning an app off in System Settings → Privacy & Security → Local Network still works. Removing an app there makes it ask again, and that is answered with Allow too.
 
