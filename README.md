@@ -112,6 +112,7 @@ With Appearance set to **Auto**, WindowServer leaves an invisible window behind 
 - Device Hub and Safari's Develop menu show device icons again (Apple broke it in 27.4 b1).
 - Pages, Numbers and Keynote hide Apple Creator Studio prompts and disable premium features.
 - Photoshop uses standard AppKit menus.
+- Lightroom Classic no longer grays out the HDR button for some unedited photos.
 - AppKit builds the Debug menu, if enabled, the first time you use it, which speeds up app launch.
 
 ## Feature Flags & Overrides

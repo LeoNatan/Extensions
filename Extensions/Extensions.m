@@ -14,6 +14,7 @@
 #import <ptrauth.h>
 #import <mach/mach.h>
 #import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
 #import <mach-o/loader.h>
 #import <mach-o/nlist.h>
 #import <libkern/OSCacheControl.h>
@@ -1467,6 +1468,129 @@ static void LNCreatorStudioInstallSuppressed(void)
 	}];
 }
 
+// Lightroom Classic opens a photo twice: a preview negative first, then the final one. A photo without develop settings
+// gets a placeholder (FetchDefaults) instead, and accepting the preview replaces it with the default settings. When the
+// first negative to arrive is already the final one, that step is skipped (CameraRawControllerManageNegativeInfo.lua),
+// and the photo stays without settings. It has no process version, so the HDR button is disabled until switching to
+// another module and back. After Lightroom accepts a final negative, replace a remaining placeholder the way Lightroom
+// does when it reopens a photo, with the controller's own method, which also saves the settings and updates the panels.
+// The controller can lag behind the filmstrip: while the selection moves quickly, it has a stand-in for the new photo,
+// without settingsText, and still the previous photo's settings. Saving defaults then could replace the new photo's
+// edits, so wait until the photo is fully loaded, is still the selected one, has no settings in the catalog and has
+// sent its own settings to the controller, which forgets the text it received (settingsText) whenever the photo changes.
+// The module is compiled Lua, so wrap it as it's loaded. The wrapper runs in place of the module's chunk, and Lightroom
+// may set the chunk's environment after loading it, so the wrapper passes its own on.
+static const char LNLightroomNegativeInfoWrapper[] =
+	"local chunk = ...\n"
+	"local getfenv, setfenv, find = getfenv, setfenv, string.find\n"
+	"local function needsDefaults(controller, info, uuid)\n"
+	"	local image, settings = controller._libraryImage, controller._crSettings\n"
+	"	if not (info and info.negativeType == 'final' and info.negative and info.negative == controller.negative) then return false end\n"
+	"	if not (image and image.settingsText and image.fileUuid == uuid and image.id_local == controller.activeImageId) then return false end\n"
+	"	if not (image.settingsTable and image.settingsTable.FetchDefaults and settings and settings.FetchDefaults) then return false end\n"
+	"	local received = controller._dataServerDevelopSettingsAsText\n"
+	"	return received == '' or (received and find(received, 'FetchDefaults', 1, true) ~= nil)\n"
+	"end\n"
+	"local function wrap(accept)\n"
+	"	return function(controller, info, uuid, settingsID)\n"
+	"		accept(controller, info, uuid, settingsID)\n"
+	"		if needsDefaults(controller, info, uuid) then\n"
+	"			controller:_updateSettingsForNegative(true, settingsID)\n"
+	"		end\n"
+	"	end\n"
+	"end\n"
+	"return function(...)\n"
+	"	setfenv(chunk, getfenv(1))\n"
+	"	local module = chunk(...)\n"
+	"	module.useNewInfo = wrap(module.useNewInfo)\n"
+	"	module.useCachedInfo = wrap(module.useCachedInfo)\n"
+	"	return module\n"
+	"end\n";
+
+typedef struct lua_State lua_State;
+
+// Exported by Lightroom's AgKernel framework, which includes Lua 5.1.
+static struct {
+	int (*AgLua_loadChunkFromBuffer)(lua_State* L, const char* buffer, size_t size, const char* name);
+	int (*luaL_loadbuffer)(lua_State* L, const char* buffer, size_t size, const char* name);
+	int (*lua_checkstack)(lua_State* L, int extra);
+	int (*lua_pcall)(lua_State* L, int nargs, int nresults, int errfunc);
+	void (*lua_pushvalue)(lua_State* L, int idx);
+	void (*lua_remove)(lua_State* L, int idx);
+	void (*lua_settop)(lua_State* L, int idx);
+	void (*lua_getfenv)(lua_State* L, int idx);
+	int (*lua_setfenv)(lua_State* L, int idx);
+} LNLightroomLua;
+
+// Lightroom also loads modules on its worker threads, each with its own Lua state.
+static int LNLightroomLoadChunkFromBuffer(lua_State* L, const char* buffer, size_t size, const char* name)
+{
+	int rv = LNLightroomLua.AgLua_loadChunkFromBuffer(L, buffer, size, name);
+	if(rv != 0 || name == NULL || strstr(name, "CameraRawControllerManageNegativeInfo") == NULL || !LNLightroomLua.lua_checkstack(L, 3))
+	{
+		return rv;
+	}
+
+	// The chunk is on top of the stack. Leave it there if anything fails, or replace it with its wrapper.
+	if(LNLightroomLua.luaL_loadbuffer(L, LNLightroomNegativeInfoWrapper, sizeof(LNLightroomNegativeInfoWrapper) - 1, "=Extensions") == 0)
+	{
+		LNLightroomLua.lua_pushvalue(L, -2);
+		if(LNLightroomLua.lua_pcall(L, 1, 1, 0) == 0)
+		{
+			LNLightroomLua.lua_getfenv(L, -2);
+			LNLightroomLua.lua_setfenv(L, -2);
+			LNLightroomLua.lua_remove(L, -2);
+
+			return rv;
+		}
+	}
+
+	os_log_error(OS_LOG_DEFAULT, "Extensions: could not wrap Lightroom's negative info module");
+	LNLightroomLua.lua_settop(L, -2);
+
+	return rv;
+}
+
+static void LNLightroomInstallDefaultSettings(void)
+{
+#define LN_LIGHTROOM_LUA_LOAD(name) if((LNLightroomLua.name = dlsym(RTLD_DEFAULT, #name)) == NULL) { return; }
+	LN_LIGHTROOM_LUA_LOAD(AgLua_loadChunkFromBuffer);
+	LN_LIGHTROOM_LUA_LOAD(luaL_loadbuffer);
+	LN_LIGHTROOM_LUA_LOAD(lua_checkstack);
+	LN_LIGHTROOM_LUA_LOAD(lua_pcall);
+	LN_LIGHTROOM_LUA_LOAD(lua_pushvalue);
+	LN_LIGHTROOM_LUA_LOAD(lua_remove);
+	LN_LIGHTROOM_LUA_LOAD(lua_settop);
+	LN_LIGHTROOM_LUA_LOAD(lua_getfenv);
+	LN_LIGHTROOM_LUA_LOAD(lua_setfenv);
+#undef LN_LIGHTROOM_LUA_LOAD
+
+	// AgSubstrate loads every module, so replace its import of the loader. An interposing section would need every
+	// process this library is loaded in to have the function.
+	for(uint32_t i = 0; i < _dyld_image_count(); i++)
+	{
+		const char* path = _dyld_get_image_name(i);
+		if(path == NULL || strstr(path, "/AgSubstrate.framework/") == NULL)
+		{
+			continue;
+		}
+
+		unsigned long size = 0;
+		void** imports = (void**)getsectiondata((const struct mach_header_64*)_dyld_get_image_header(i), "__DATA", "__la_symbol_ptr", &size);
+		for(unsigned long j = 0; imports != NULL && j < size / sizeof(void*); j++)
+		{
+			if(imports[j] == (void*)LNLightroomLua.AgLua_loadChunkFromBuffer)
+			{
+				imports[j] = (void*)LNLightroomLoadChunkFromBuffer;
+
+				return;
+			}
+		}
+	}
+
+	os_log_error(OS_LOG_DEFAULT, "Extensions: Lightroom's Lua loader import not found");
+}
+
 @interface NSWindow ()
 
 - (BOOL)_isAlertWindow;
@@ -1691,6 +1815,11 @@ static void LNStart(void)
 		}));
 	}
 	
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.adobe.LightroomClassicCC7"])
+	{
+		LNLightroomInstallDefaultSettings();
+	}
+
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.UserNotificationCenter"])
 	{
 		{
