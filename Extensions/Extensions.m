@@ -1507,6 +1507,100 @@ static const char LNLightroomNegativeInfoWrapper[] =
 	"	return module\n"
 	"end\n";
 
+// Lightroom Classic syncs only smart previews. It marks every photo it adds to the cloud with willNotUploadMaster, and
+// its uploader, the one Lightroom has, skips the originals of marked photos. An unmarked photo is the opposite: only its
+// original is uploaded. So let the preview upload first, then remove the mark with the uploader's own method, and the
+// uploader sends the original to the same cloud photo.
+// Photos synced before this was added are left alone, so nothing starts uploading by itself. Photos from other devices
+// have no local original until it's in the cloud, so they aren't waiting for one.
+#define LN_LIGHTROOM_NEEDS_ORIGINAL \
+	"local function needsOriginal(doc, require)\n" \
+	"	if not (doc and doc.type == 'asset' and doc.userCreated and doc.userCreated >= '2026-12-28T21:37:39.000Z') then return false end\n" \
+	"	if doc._deleted or doc._spaceId then return false end\n" \
+	"	local files = doc._localOnly and doc._localOnly.files\n" \
+	"	if not (files and files.original and files.original.master) then return false end\n" \
+	"	return not require('WFOzDocUtils').isOriginalAvailableOnOz(doc)\n" \
+	"end\n"
+
+// The uploader's methods are in the table it passes to Rx's Class, so give the module its own Rx to change them there.
+#define LN_LIGHTROOM_UPLOADER_WRAPPER \
+	"local chunk = ...\n" \
+	"local getfenv, setfenv, setmetatable, pcall = getfenv, setfenv, setmetatable, pcall\n" \
+	LN_LIGHTROOM_NEEDS_ORIGINAL \
+	"local function uploadOriginal(uploader, id, require)\n" \
+	"	uploader._docStore:docValue(id):flatMap(function(doc)\n" \
+	"		if needsOriginal(doc, require) and doc.importSource and doc.importSource.willNotUploadMaster then\n" \
+	"			return uploader:applyRemoveWillNotUploadMasterOverlay(id)\n" \
+	"		end\n" \
+	"		return require('Rx').Observable.just(false)\n" \
+	"	end):call(require('WFRxRunUntilDone'))\n" \
+	"end\n" \
+	"return function(...)\n" \
+	"	local env = getfenv(1)\n" \
+	"	local require = env.require\n" \
+	"	local rx = setmetatable({ Class = function(name)\n" \
+	"		return function(methods, ...)\n" \
+	"			local recordSuccess = methods.recordSuccess\n" \
+	"			methods.recordSuccess = function(uploader, id, url, binary, ...)\n" \
+	"				recordSuccess(uploader, id, url, binary, ...)\n" \
+	"				if binary.type == 'proxy' or binary.type == 'proxy_pano' then\n" \
+	"					local ok, message = pcall(uploadOriginal, uploader, id, require)\n" \
+	"					if not ok then require('WFLogger')('WFCatBinaryUploader'):warnf('Extensions: %s', message) end\n" \
+	"				end\n" \
+	"			end\n" \
+	"			return require('Rx').Class(name)(methods, ...)\n" \
+	"		end\n" \
+	"	end }, { __index = require('Rx') })\n" \
+	"	setfenv(chunk, setmetatable({ require = function(name)\n" \
+	"		if name == 'Rx' then return rx end\n" \
+	"		return require(name)\n" \
+	"	end }, { __index = env, __newindex = env }))\n" \
+	"	return chunk(...)\n" \
+	"end\n"
+
+// Without the mark, Lightroom shows a photo as synced while its original is still uploading.
+#define LN_LIGHTROOM_SYNC_STATUS_WRAPPER \
+	"local chunk = ...\n" \
+	"local getfenv, setfenv = getfenv, setfenv\n" \
+	LN_LIGHTROOM_NEEDS_ORIGINAL \
+	"return function(...)\n" \
+	"	local require = getfenv(1).require\n" \
+	"	setfenv(chunk, getfenv(1))\n" \
+	"	local module = chunk(...)\n" \
+	"	local getAssetSyncStatus, statuses = module.getAssetSyncStatus, module.getAssetSyncStatusList()\n" \
+	"	module.getAssetSyncStatus = function(doc)\n" \
+	"		local status = getAssetSyncStatus(doc)\n" \
+	"		if status == statuses.synced and needsOriginal(doc, require) then return statuses.uploading end\n" \
+	"		return status\n" \
+	"	end\n" \
+	"	return module\n" \
+	"end\n"
+
+// The modules that sync run in Lua states of WichitaFoundation's worker threads, which load them with Lua's own require.
+// It asks each function in package.loaders for the module, so add one before the others that wraps what they find.
+static const char LNLightroomPackageLoader[] =
+	"local package = ...\n"
+	"local getfenv, setfenv, ipairs, pcall, type = getfenv, setfenv, ipairs, pcall, type\n"
+	"local loaders = type(package) == 'table' and package.loaders\n"
+	"if type(loaders) ~= 'table' or package.LNExtensions then return end\n"
+	"package.LNExtensions = true\n"
+	"local wrappers = {\n"
+	"WFCatBinaryUploader = function(...)\n" LN_LIGHTROOM_UPLOADER_WRAPPER "end,\n"
+	"LrClassicSyncStatus = function(...)\n" LN_LIGHTROOM_SYNC_STATUS_WRAPPER "end,\n"
+	"}\n"
+	"local function load(name)\n"
+	"	local wrapper = wrappers[name]\n"
+	"	if not wrapper then return nil end\n"
+	"	for _, loader in ipairs(loaders) do\n"
+	"		local module = loader ~= load and loader(name)\n"
+	"		if type(module) == 'function' then\n"
+	"			local ok, wrapped = pcall(function() return setfenv(wrapper(module), getfenv(module)) end)\n"
+	"			return ok and wrapped or module\n"
+	"		end\n"
+	"	end\n"
+	"end\n"
+	"table.insert(loaders, 1, load)\n";
+
 typedef struct lua_State lua_State;
 
 // Exported by Lightroom's AgKernel framework, which includes Lua 5.1.
@@ -1520,38 +1614,127 @@ static struct {
 	void (*lua_settop)(lua_State* L, int idx);
 	void (*lua_getfenv)(lua_State* L, int idx);
 	int (*lua_setfenv)(lua_State* L, int idx);
+	void (*lua_setfield)(lua_State* L, int idx, const char* k);
 } LNLightroomLua;
+
+static const struct {
+	const char* module;
+	const char* source;
+	size_t size;
+} LNLightroomWrappers[] = {
+	{ "CameraRawControllerManageNegativeInfo", LNLightroomNegativeInfoWrapper, sizeof(LNLightroomNegativeInfoWrapper) - 1 },
+};
+
+// The name can have a path before the module and an extension after it.
+static BOOL LNLightroomIsModule(const char* name, const char* module)
+{
+	const char* match = name == NULL ? NULL : strstr(name, module);
+	if(match == NULL)
+	{
+		return NO;
+	}
+
+	char next = match[strlen(module)];
+	return (match == name || !isalnum(match[-1])) && (next == 0 || next == '.');
+}
 
 // Lightroom also loads modules on its worker threads, each with its own Lua state.
 static int LNLightroomLoadChunkFromBuffer(lua_State* L, const char* buffer, size_t size, const char* name)
 {
 	int rv = LNLightroomLua.AgLua_loadChunkFromBuffer(L, buffer, size, name);
-	if(rv != 0 || name == NULL || strstr(name, "CameraRawControllerManageNegativeInfo") == NULL || !LNLightroomLua.lua_checkstack(L, 3))
+	if(rv != 0)
 	{
 		return rv;
 	}
 
-	// The chunk is on top of the stack. Leave it there if anything fails, or replace it with its wrapper.
-	if(LNLightroomLua.luaL_loadbuffer(L, LNLightroomNegativeInfoWrapper, sizeof(LNLightroomNegativeInfoWrapper) - 1, "=Extensions") == 0)
+	for(size_t i = 0; i < sizeof(LNLightroomWrappers) / sizeof(*LNLightroomWrappers); i++)
 	{
-		LNLightroomLua.lua_pushvalue(L, -2);
-		if(LNLightroomLua.lua_pcall(L, 1, 1, 0) == 0)
+		if(!LNLightroomIsModule(name, LNLightroomWrappers[i].module))
 		{
-			LNLightroomLua.lua_getfenv(L, -2);
-			LNLightroomLua.lua_setfenv(L, -2);
-			LNLightroomLua.lua_remove(L, -2);
-
-			return rv;
+			continue;
 		}
-	}
 
-	os_log_error(OS_LOG_DEFAULT, "Extensions: could not wrap Lightroom's negative info module");
-	LNLightroomLua.lua_settop(L, -2);
+		if(!LNLightroomLua.lua_checkstack(L, 3))
+		{
+			break;
+		}
+
+		// The chunk is on top of the stack. Leave it there if anything fails, or replace it with its wrapper.
+		if(LNLightroomLua.luaL_loadbuffer(L, LNLightroomWrappers[i].source, LNLightroomWrappers[i].size, "=Extensions") == 0)
+		{
+			LNLightroomLua.lua_pushvalue(L, -2);
+			if(LNLightroomLua.lua_pcall(L, 1, 1, 0) == 0)
+			{
+				LNLightroomLua.lua_getfenv(L, -2);
+				LNLightroomLua.lua_setfenv(L, -2);
+				LNLightroomLua.lua_remove(L, -2);
+
+				break;
+			}
+		}
+
+		os_log_error(OS_LOG_DEFAULT, "Extensions: could not wrap Lightroom's module %{public}s", LNLightroomWrappers[i].module);
+		LNLightroomLua.lua_settop(L, -2);
+
+		break;
+	}
 
 	return rv;
 }
 
-static void LNLightroomInstallDefaultSettings(void)
+// WichitaFoundation sets package.path once in each Lua state it prepares, when package is complete and before it loads
+// any module.
+static void LNLightroomSetField(lua_State* L, int idx, const char* k)
+{
+	LNLightroomLua.lua_setfield(L, idx, k);
+
+	if(idx != -2 || k == NULL || strcmp(k, "path") != 0 || !LNLightroomLua.lua_checkstack(L, 2))
+	{
+		return;
+	}
+
+	// The table is on top of the stack now.
+	if(LNLightroomLua.luaL_loadbuffer(L, LNLightroomPackageLoader, sizeof(LNLightroomPackageLoader) - 1, "=Extensions") == 0)
+	{
+		LNLightroomLua.lua_pushvalue(L, -2);
+		if(LNLightroomLua.lua_pcall(L, 1, 0, 0) == 0)
+		{
+			return;
+		}
+	}
+
+	os_log_error(OS_LOG_DEFAULT, "Extensions: could not add a package loader to Lightroom's Lua state");
+	LNLightroomLua.lua_settop(L, -2);
+}
+
+// Interposing sections would need every process this library is loaded in to have the functions.
+static BOOL LNLightroomReplaceImport(const char* image, void* function, void* replacement)
+{
+	for(uint32_t i = 0; i < _dyld_image_count(); i++)
+	{
+		const char* path = _dyld_get_image_name(i);
+		if(path == NULL || strstr(path, image) == NULL)
+		{
+			continue;
+		}
+
+		unsigned long size = 0;
+		void** imports = (void**)getsectiondata((const struct mach_header_64*)_dyld_get_image_header(i), "__DATA", "__la_symbol_ptr", &size);
+		for(unsigned long j = 0; imports != NULL && j < size / sizeof(void*); j++)
+		{
+			if(imports[j] == function)
+			{
+				imports[j] = replacement;
+
+				return YES;
+			}
+		}
+	}
+
+	return NO;
+}
+
+static void LNLightroomInstallModuleWrappers(void)
 {
 #define LN_LIGHTROOM_LUA_LOAD(name) if((LNLightroomLua.name = dlsym(RTLD_DEFAULT, #name)) == NULL) { return; }
 	LN_LIGHTROOM_LUA_LOAD(AgLua_loadChunkFromBuffer);
@@ -1563,32 +1746,19 @@ static void LNLightroomInstallDefaultSettings(void)
 	LN_LIGHTROOM_LUA_LOAD(lua_settop);
 	LN_LIGHTROOM_LUA_LOAD(lua_getfenv);
 	LN_LIGHTROOM_LUA_LOAD(lua_setfenv);
+	LN_LIGHTROOM_LUA_LOAD(lua_setfield);
 #undef LN_LIGHTROOM_LUA_LOAD
 
-	// AgSubstrate loads every module, so replace its import of the loader. An interposing section would need every
-	// process this library is loaded in to have the function.
-	for(uint32_t i = 0; i < _dyld_image_count(); i++)
+	// AgSubstrate loads Lightroom's own modules.
+	if(!LNLightroomReplaceImport("/AgSubstrate.framework/", LNLightroomLua.AgLua_loadChunkFromBuffer, LNLightroomLoadChunkFromBuffer))
 	{
-		const char* path = _dyld_get_image_name(i);
-		if(path == NULL || strstr(path, "/AgSubstrate.framework/") == NULL)
-		{
-			continue;
-		}
-
-		unsigned long size = 0;
-		void** imports = (void**)getsectiondata((const struct mach_header_64*)_dyld_get_image_header(i), "__DATA", "__la_symbol_ptr", &size);
-		for(unsigned long j = 0; imports != NULL && j < size / sizeof(void*); j++)
-		{
-			if(imports[j] == (void*)LNLightroomLua.AgLua_loadChunkFromBuffer)
-			{
-				imports[j] = (void*)LNLightroomLoadChunkFromBuffer;
-
-				return;
-			}
-		}
+		os_log_error(OS_LOG_DEFAULT, "Extensions: Lightroom's Lua loader import not found");
 	}
 
-	os_log_error(OS_LOG_DEFAULT, "Extensions: Lightroom's Lua loader import not found");
+	if(!LNLightroomReplaceImport("/WichitaFoundation.agtoolkit/", LNLightroomLua.lua_setfield, LNLightroomSetField))
+	{
+		os_log_error(OS_LOG_DEFAULT, "Extensions: Lightroom's Lua import for the sync modules not found");
+	}
 }
 
 @interface NSWindow ()
@@ -1817,7 +1987,7 @@ static void LNStart(void)
 	
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.adobe.LightroomClassicCC7"])
 	{
-		LNLightroomInstallDefaultSettings();
+		LNLightroomInstallModuleWrappers();
 	}
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.UserNotificationCenter"])

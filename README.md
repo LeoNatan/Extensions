@@ -113,6 +113,7 @@ With Appearance set to **Auto**, WindowServer leaves an invisible window behind 
 - Pages, Numbers and Keynote hide Apple Creator Studio prompts and disable premium features.
 - Photoshop uses standard AppKit menus.
 - Lightroom Classic no longer grays out the HDR button for some unedited photos.
+- Lightroom Classic uploads the original of each photo you sync, not only its smart preview.
 - AppKit builds the Debug menu, if enabled, the first time you use it, which speeds up app launch.
 
 ## Feature Flags & Overrides
