@@ -1,3 +1,5 @@
+<img src="Screenshots/menu-bar-hands.gif" width="1000" alt="A hand in a suit slides in and points at the low battery in the menu bar, then a second one gives a Live Activity the middle finger">
+
 # Extensions
 
 Extensions fixes bugs and adds options to AppKit, Finder, Safari and other macOS apps. It's a dynamic library that loads into apps, their XPC services and background agents in your login session.

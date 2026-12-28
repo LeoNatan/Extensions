@@ -21,6 +21,7 @@
 #import <IOKit/ps/IOPSKeys.h>
 #import <Security/Security.h>
 #import "LNCertificates.h"
+#import "LNMenuBarHand.h"
 
 
 @interface NSImage ()
@@ -1007,44 +1008,18 @@ static NSMutableArray<NSWindow*>* LNBatteryMenuBarWindows;
 
 static NSColor* LNBatteryMenuBarColor(void)
 {
-	CFTypeRef info = IOPSCopyPowerSourcesInfo();
-	if(info == NULL)
+	NSInteger percent = LNBatteryDischargingPercent();
+	if(percent < 0 || percent > LNBatteryMenuBarAmberPercent)
 	{
 		return nil;
 	}
 
-	NSColor* color = nil;
-	NSArray* sources = CFBridgingRelease(IOPSCopyPowerSourcesList(info));
-	for(id source in sources)
+	if(percent < LNBatteryMenuBarRedPercent)
 	{
-		NSDictionary* description = (__bridge NSDictionary*)IOPSGetPowerSourceDescription(info, (__bridge CFTypeRef)source);
-		if(![description[@kIOPSTypeKey] isEqualToString:@kIOPSInternalBatteryType] ||
-		   ![description[@kIOPSPowerSourceStateKey] isEqualToString:@kIOPSBatteryPowerValue])
-		{
-			continue;
-		}
-
-		NSInteger current = [description[@kIOPSCurrentCapacityKey] integerValue];
-		NSInteger max = [description[@kIOPSMaxCapacityKey] integerValue];
-		if(max <= 0)
-		{
-			continue;
-		}
-
-		NSInteger percent = current * 100 / max;
-		if(percent < LNBatteryMenuBarRedPercent)
-		{
-			color = NSColor.systemRedColor;
-		}
-		else if(percent <= LNBatteryMenuBarAmberPercent)
-		{
-			color = [NSColor colorWithSRGBRed:0.78 green:0.45 blue:0.0 alpha:1.0];
-		}
-		break;
+		return NSColor.systemRedColor;
 	}
 
-	CFRelease(info);
-	return color;
+	return [NSColor colorWithSRGBRed:0.78 green:0.45 blue:0.0 alpha:1.0];
 }
 
 // The menu bar's area of a screen. With the menu bar shown, it is what the visible frame leaves out at the top; with
@@ -1650,6 +1625,11 @@ static void LNStart(void)
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.controlcenter"])
 	{
 		LNBatteryMenuBarInstall();
+	}
+
+	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.MenuBarAgent"])
+	{
+		LNMenuBarHandInstall();
 	}
 
 	// Long-pressing the input source shortcut (e.g. Option-Space) shows the switcher HUD. Releasing the modifier
