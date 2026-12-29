@@ -177,6 +177,51 @@ static void LNIconServicesInstallCoreTypesTemplateResources(void)
 	}));
 }
 
+// Finder's sidebar shows a server with the symbol of the model it announces over Bonjour (_device-info._tcp), which
+// DesktopServicesPriv gets from -[ISTypeIcon symbol]. Synology and other NAS systems announce themselves as "Xserve".
+// CoreTypes has only the old sidebar image for Xserve (SidebarXserve.icns), without a symbol name, so there's no symbol
+// and Finder shows a document. SF Symbols still has Xserve symbols; use xserve.raid for the rack-mounted Mac types.
+@protocol LNIconServicesTypeIcon <NSObject>
+
+@property (readonly) NSString* type;
+
+@end
+
+@protocol LNIconServicesSymbol <NSObject>
+
+- (instancetype)initWithSymbolName:(NSString*)symbolName bundleURL:(NSURL*)bundleURL;
+
+@end
+
+static void LNIconServicesInstallXserveSymbol(void)
+{
+	Class iconClass = NSClassFromString(@"ISTypeIcon");
+	Class symbolClass = NSClassFromString(@"ISSymbol");
+	SEL sel = NSSelectorFromString(@"symbol");
+	Method m = class_getInstanceMethod(iconClass, sel);
+	if(m == NULL || ![iconClass instancesRespondToSelector:@selector(type)] || ![symbolClass instancesRespondToSelector:@selector(initWithSymbolName:bundleURL:)])
+	{
+		return;
+	}
+
+	id (*orig)(id, SEL) = (void*)method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^id(id<LNIconServicesTypeIcon> _self) {
+		id symbol = orig(_self, sel);
+		if(symbol != nil)
+		{
+			return symbol;
+		}
+
+		NSString* type = _self.type;
+		if(![type hasPrefix:@"com.apple.xserve"] && ![type isEqualToString:@"com.apple.mac.rackmount"])
+		{
+			return nil;
+		}
+
+		return [(id<LNIconServicesSymbol>)[symbolClass alloc] initWithSymbolName:@"xserve.raid" bundleURL:nil];
+	}));
+}
+
 // Terminal sizes its windows to the active shell's rows and columns: -[TTWindowController updateWindowGeometry] sets
 // the window's frame to fit the grid, plus the find bar while it is shown. A window that can't grow, e.g. one as tall as
 // the screen, keeps its frame when a bar appears, so the grid loses rows to the bar; when the bar goes away, the window
@@ -1903,6 +1948,8 @@ static void LNStart(void)
 	LNFinderListInstallKeepFirstGroupRowHidden();
 
 	LNIconServicesInstallCoreTypesTemplateResources();
+
+	LNIconServicesInstallXserveSymbol();
 
 	if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Terminal"])
 	{

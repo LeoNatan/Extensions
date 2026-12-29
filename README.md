@@ -42,6 +42,8 @@ Custom folder symbols appear in the sidebar in Finder and in Open and Save dialo
 
 <img src="Screenshots/finder-sidebar.png" width="770" alt="Custom folder symbols in a Finder window and its sidebar">
 
+Finder now shows a server icon in the sidebar for NAS devices that identify themselves as an Xserve, including Synology models.
+
 Finder hides the unused chevron next to the window title. In grouped lists, the rows no longer jump when you start dragging an item.
 
 ### Safari
